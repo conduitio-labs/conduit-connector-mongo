@@ -50,7 +50,7 @@ jobs:
 
       - name: Build + cosign-sign the artifact matrix
         id: publish
-        uses: ConduitIO/connector-publish-action@e527dd06c971596b2020d682258fbe50bef62411 # v1.0.7
+        uses: ConduitIO/connector-publish-action@19f3f9e2e6bcd04c6054ccf11e93d144b07a0417 # v1.0.8
         with:
           mode: build
           connector-name: mongo
@@ -97,7 +97,7 @@ jobs:
       # (ConduitIO/conduit#2963); the entry is added by hand until then.
       # Remove dry-run and add index-repo-token to switch to automatic PRs.
       - name: Assemble the index entry (dry run, no registry PR)
-        uses: ConduitIO/connector-publish-action@e527dd06c971596b2020d682258fbe50bef62411 # v1.0.7
+        uses: ConduitIO/connector-publish-action@19f3f9e2e6bcd04c6054ccf11e93d144b07a0417 # v1.0.8
         with:
           mode: publish
           dry-run: 'true'
