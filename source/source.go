@@ -19,8 +19,11 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
+	"sync"
+	"time"
 
 	"github.com/conduitio-labs/conduit-connector-mongo/codec"
 	"github.com/conduitio-labs/conduit-connector-mongo/common"
@@ -31,6 +34,15 @@ import (
 	"go.mongodb.org/mongo-driver/bson/bsoncodec"
 	"go.mongodb.org/mongo-driver/mongo"
 )
+
+// iteratorCallTimeout bounds one call to the iterator.
+const iteratorCallTimeout = 30 * time.Second
+
+// errClosed is returned by Read after Teardown.
+var errClosed = errors.New("source is closed")
+
+// teardownTimeout bounds closing the iterator and the connection pool.
+const teardownTimeout = 10 * time.Second
 
 // Iterator defines an Iterator interface needed for the [Source].
 type Iterator interface {
@@ -43,9 +55,18 @@ type Iterator interface {
 type Source struct {
 	sdk.UnimplementedSource
 
-	config   Config
-	client   *mongo.Client
+	config Config
+	client *mongo.Client
+
+	// mu serialises Read and Teardown. The SDK reads from a goroutine of its own
+	// when batching is on and does not wait for it before it calls Teardown; a
+	// change stream is not safe to close while another goroutine reads it, and
+	// the driver panics.
+	//
+	// guard: read-teardown-serialised tests=TestSource_Teardown_WhileReading
+	mu       sync.Mutex
 	iterator Iterator
+	closed   bool
 }
 
 func (s *Source) Config() sdk.SourceConfig {
@@ -69,6 +90,11 @@ func NewSource() sdk.Source {
 
 // Open opens needed connections and prepares to start producing records.
 func (s *Source) Open(ctx context.Context, sdkPosition opencdc.Position) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.closed = false
+
 	opts := s.config.GetClientOptions().SetRegistry(newBSONCodecRegistry())
 
 	var err error
@@ -78,11 +104,15 @@ func (s *Source) Open(ctx context.Context, sdkPosition opencdc.Position) error {
 	}
 
 	if err = s.client.Ping(ctx, nil); err != nil {
+		s.closeClient(ctx)
+
 		return fmt.Errorf("ping mongo server: %w", err)
 	}
 
 	collection, err := common.GetMongoCollection(ctx, s.client, s.config.DB, s.config.Collection)
 	if err != nil {
+		s.closeClient(ctx)
+
 		return fmt.Errorf("get mongo collection: %w", err)
 	}
 
@@ -95,10 +125,22 @@ func (s *Source) Open(ctx context.Context, sdkPosition opencdc.Position) error {
 		SDKPosition:                sdkPosition,
 	})
 	if err != nil {
+		s.closeClient(ctx)
+
 		return fmt.Errorf("create combined iterator: %w", err)
 	}
 
 	return nil
+}
+
+// closeClient releases the connection pool of a failed Open. Teardown is not
+// called for a connector that did not open.
+func (s *Source) closeClient(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	defer cancel()
+
+	_ = s.client.Disconnect(ctx)
+	s.client = nil
 }
 
 func newBSONCodecRegistry() *bsoncodec.Registry {
@@ -115,6 +157,26 @@ func newBSONCodecRegistry() *bsoncodec.Registry {
 // It can return the error [sdk.ErrBackoffRetry] to signal to the SDK
 // it should call Read again with a backoff retry.
 func (s *Source) Read(ctx context.Context) (opencdc.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return opencdc.Record{}, fmt.Errorf("read: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return opencdc.Record{}, errClosed
+	}
+
+	// The iterator only ever asks MongoDB for what is already there (a non-blocking
+	// getMore, a find), so a call takes a round trip. It does not get the caller's
+	// deadline: the driver keeps the first error of a change stream for ever, so a
+	// deadline that expires inside a getMore ends the stream with "timed out while
+	// checking out a connection", and every later Read returns the same error.
+	// guard: read-ignores-caller-deadline tests=TestSource_Read_CallerDeadlineDoesNotEndTheStream
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), iteratorCallTimeout)
+	defer cancel()
+
 	hasNext, err := s.iterator.HasNext(ctx)
 	if err != nil {
 		return opencdc.Record{}, fmt.Errorf("has next: %w", err)
@@ -141,17 +203,29 @@ func (s *Source) Ack(ctx context.Context, position opencdc.Position) error {
 
 // Teardown closes connections, stops iterators and prepares for a graceful shutdown.
 func (s *Source) Teardown(ctx context.Context) error {
+	// The context Conduit passes is cancelled when the pipeline stops, and a
+	// cancelled context makes the driver abandon the connection pool and leave its
+	// goroutines behind. Closing is bounded by its own timeout instead.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	defer cancel()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+
+	var errs []error
+
 	if s.iterator != nil {
 		if err := s.iterator.Stop(ctx); err != nil {
-			return fmt.Errorf("stop iterator: %w", err)
+			errs = append(errs, fmt.Errorf("stop iterator: %w", err))
 		}
 	}
 
 	if s.client != nil {
 		if err := s.client.Disconnect(ctx); err != nil {
-			return fmt.Errorf("client disconnect: %w", err)
+			errs = append(errs, fmt.Errorf("client disconnect: %w", err))
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }

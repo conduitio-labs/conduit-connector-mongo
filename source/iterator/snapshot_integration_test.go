@@ -587,7 +587,7 @@ func TestPosition_V1NumericUpgradeResumes(t *testing.T) {
 			coll := snapshotCollection(t)
 			var docs []bson.D
 			for i := range 40 {
-				id := int32(i) //nolint:gosec // i is below 40
+				id := int32(i)
 				docs = append(docs, bson.D{{Key: "_id", Value: id}, {Key: "k", Value: float64(i) + 0.5}})
 			}
 			rawDocs(t, coll, docs)

@@ -27,6 +27,12 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
+// changeStreamMaxAwait is how long the server holds a getMore on an idle change
+// stream before it answers with an empty batch. The default is one second, which
+// is how long every idle Read would take and how long Teardown would wait for it.
+// The source backs off between idle reads anyway.
+const changeStreamMaxAwait = 100 * time.Millisecond
+
 // The supported Change Stream event operation types are listed below.
 const (
 	operationTypeInsert  = "insert"
@@ -314,7 +320,9 @@ func createChangeStream(
 ) (*mongo.ChangeStream, error) {
 	// the UpdateLookup option includes a delta describing the changes to the document
 	// and a copy of the entire document that was changed
-	opts := options.ChangeStream().SetFullDocument(options.UpdateLookup)
+	opts := options.ChangeStream().
+		SetFullDocument(options.UpdateLookup).
+		SetMaxAwaitTime(changeStreamMaxAwait)
 
 	// if a position is not nil and its resumeToken is not empty,
 	// we'll start listening to the Change Stream from that particular position

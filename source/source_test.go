@@ -49,8 +49,8 @@ func TestSource_Read_success(t *testing.T) {
 	}
 
 	it := mock.NewMockIterator(ctrl)
-	it.EXPECT().HasNext(ctx).Return(true, nil)
-	it.EXPECT().Next(ctx).Return(record, nil)
+	it.EXPECT().HasNext(gomock.Any()).Return(true, nil)
+	it.EXPECT().Next(gomock.Any()).Return(record, nil)
 
 	s := Source{
 		iterator: it,
@@ -71,7 +71,7 @@ func TestSource_Read_failHasNext(t *testing.T) {
 	ctx := t.Context()
 
 	it := mock.NewMockIterator(ctrl)
-	it.EXPECT().HasNext(ctx).Return(true, errors.New("get data: fail"))
+	it.EXPECT().HasNext(gomock.Any()).Return(true, errors.New("get data: fail"))
 
 	s := Source{
 		iterator: it,
@@ -91,8 +91,8 @@ func TestSource_Read_failNext(t *testing.T) {
 	ctx := t.Context()
 
 	it := mock.NewMockIterator(ctrl)
-	it.EXPECT().HasNext(ctx).Return(true, nil)
-	it.EXPECT().Next(ctx).Return(opencdc.Record{}, errors.New("key is not exist"))
+	it.EXPECT().HasNext(gomock.Any()).Return(true, nil)
+	it.EXPECT().Next(gomock.Any()).Return(opencdc.Record{}, errors.New("key is not exist"))
 
 	s := Source{
 		iterator: it,
@@ -108,10 +108,8 @@ func TestSource_Teardown_success(t *testing.T) {
 	is := is.New(t)
 
 	ctrl := gomock.NewController(t)
-	ctx := t.Context()
-
 	it := mock.NewMockIterator(ctrl)
-	it.EXPECT().Stop(ctx).Return(nil)
+	it.EXPECT().Stop(gomock.Any()).Return(nil)
 
 	s := Source{
 		iterator: it,
@@ -127,10 +125,8 @@ func TestSource_Teardown_failure(t *testing.T) {
 	is := is.New(t)
 
 	ctrl := gomock.NewController(t)
-	ctx := t.Context()
-
 	it := mock.NewMockIterator(ctrl)
-	it.EXPECT().Stop(ctx).Return(errors.New("some error"))
+	it.EXPECT().Stop(gomock.Any()).Return(errors.New("some error"))
 
 	s := Source{
 		iterator: it,
