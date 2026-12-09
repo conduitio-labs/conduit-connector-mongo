@@ -20,13 +20,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"reflect"
+	"strings"
 	"testing"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/codec"
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
 	"github.com/conduitio/conduit-commons/opencdc"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/bsontype"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -42,11 +42,8 @@ func newWriter(t *testing.T, opts ...writer.Option) (*writer.Writer, *mongo.Coll
 		t.Skip("CONNECTION_URI is not set")
 	}
 
-	// the registry the destination builds: a string that is an ObjectID hex is written as an ObjectID
-	registry := bson.NewRegistry()
-	registry.RegisterKindEncoder(reflect.String, codec.StringObjectIDCodec{})
-
-	client, err := mongo.Connect(t.Context(), options.Client().ApplyURI(uri).SetRegistry(registry))
+	// the destination's registry is the driver's default: it converts nothing itself
+	client, err := mongo.Connect(t.Context(), options.Client().ApplyURI(uri))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +141,7 @@ func TestWriter_RedeliveredCreateIsIdempotent(t *testing.T) {
 func TestWriter_UpdateOfMissingDocumentCreatesIt(t *testing.T) {
 	t.Parallel()
 
-	w, coll := newWriter(t)
+	w, coll := newWriter(t, writer.WithObjectIDCoercion(writer.ObjectIDHexStrings))
 	id := primitive.NewObjectID().Hex()
 
 	mustWrite(t, w, record(opencdc.OperationUpdate, id, fields{"_id": id, "a": 1}))
@@ -347,6 +344,144 @@ func TestWriter_Int64IsStoredExactly(t *testing.T) {
 			t.Fatalf("want doubles, got %v", doc)
 		}
 	})
+}
+
+func hexID() string { return primitive.NewObjectID().Hex() }
+
+func typeAt(t *testing.T, coll *mongo.Collection, id any, key string) string {
+	t.Helper()
+
+	var raw bson.Raw
+	if err := coll.FindOne(t.Context(), bson.M{"_id": id}).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	v, err := raw.LookupErr(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return v.Type.String()
+}
+
+// A record without mongo.objectIdFields does not say which strings are ObjectIDs;
+// objectIdCoercion decides. Under none a hex string stays a string, under
+// hexStrings it becomes an ObjectID (what every record got before).
+func TestWriter_UnmarkedHexStringFollowsTheSetting(t *testing.T) {
+	t.Parallel()
+
+	id := hexID()
+	oid, _ := primitive.ObjectIDFromHex(id)
+
+	t.Run("none: stays a string", func(t *testing.T) {
+		t.Parallel()
+
+		w, coll := newWriter(t, writer.WithObjectIDCoercion(writer.ObjectIDNone))
+		mustWrite(t, w, record(opencdc.OperationCreate, id, fields{"_id": id, "ref": id}))
+
+		if got := typeAt(t, coll, id, "ref"); got != "string" {
+			t.Fatalf("ref: want string, got %s", got)
+		}
+		if got := typeAt(t, coll, id, "_id"); got != "string" {
+			t.Fatalf("_id: want string, got %s", got)
+		}
+	})
+
+	t.Run("hexStrings: converted", func(t *testing.T) {
+		t.Parallel()
+
+		w, coll := newWriter(t, writer.WithObjectIDCoercion(writer.ObjectIDHexStrings))
+		mustWrite(t, w, record(opencdc.OperationCreate, id, fields{"_id": id, "ref": id, "arr": []any{id}}))
+
+		for _, k := range []string{"ref", "arr.0"} {
+			var raw bson.Raw
+			if err := coll.FindOne(t.Context(), bson.M{"_id": oid}).Decode(&raw); err != nil {
+				t.Fatal(err)
+			}
+			v, err := raw.LookupErr(strings.Split(k, ".")...)
+			if err != nil || v.Type != bson.TypeObjectID {
+				t.Fatalf("%s: want an ObjectID, got %v %v", k, v.Type, err)
+			}
+		}
+	})
+}
+
+func marked(rec opencdc.Record, value string) opencdc.Record {
+	rec.Metadata = opencdc.Metadata{"mongo.objectIdFields": value}
+
+	return rec
+}
+
+// With the list, only the listed fields are converted; a malformed list, a version
+// this connector does not know, or a listed field that is not a hex string stops the
+// write with a code instead of being guessed.
+func TestWriter_ObjectIDFieldsMetadata(t *testing.T) {
+	t.Parallel()
+
+	id := hexID()
+	look := hexID() // a string that merely looks like an ObjectID
+
+	t.Run("only the listed fields are converted, under either setting", func(t *testing.T) {
+		t.Parallel()
+
+		for _, mode := range []writer.ObjectIDCoercion{writer.ObjectIDNone, writer.ObjectIDHexStrings} {
+			w, coll := newWriter(t, writer.WithObjectIDCoercion(mode))
+			rec := marked(record(opencdc.OperationCreate, id, fields{
+				"_id": id, "ref": id, "other": look, "n": fields{"r": id, "s": look}, "a": []any{id, look},
+			}), `{"v":1,"paths":["_id","ref","n.r","a.0"]}`)
+			mustWrite(t, w, rec)
+
+			oid, _ := primitive.ObjectIDFromHex(id)
+			var raw bson.Raw
+			if err := coll.FindOne(t.Context(), bson.M{"_id": oid}).Decode(&raw); err != nil {
+				t.Fatalf("%s: %v", mode, err)
+			}
+			for k, want := range map[string]bsontype.Type{
+				"ref": bson.TypeObjectID, "other": bson.TypeString, "n.r": bson.TypeObjectID,
+				"n.s": bson.TypeString, "a.0": bson.TypeObjectID, "a.1": bson.TypeString,
+			} {
+				v, err := raw.LookupErr(strings.Split(k, ".")...)
+				if err != nil || v.Type != want {
+					t.Fatalf("%s, %s: want %s, got %v %v", mode, k, want, v.Type, err)
+				}
+			}
+		}
+	})
+
+	t.Run("a delete is found by its ObjectID key", func(t *testing.T) {
+		t.Parallel()
+
+		w, coll := newWriter(t)
+		mustWrite(t, w, marked(record(opencdc.OperationCreate, id, fields{"_id": id}), `{"v":1,"paths":["_id"]}`))
+		mustWrite(t, w, marked(record(opencdc.OperationDelete, id, nil), `{"v":1,"paths":["_id"]}`))
+		if n := count(t, coll); n != 0 {
+			t.Fatalf("the delete did not find the document: %d left", n)
+		}
+	})
+
+	bad := map[string]struct {
+		value string
+		code  string
+	}{
+		"not JSON":           {`paths: _id`, writer.CodeObjectIDMetadataInvalid},
+		"an unknown version": {`{"v":2,"paths":["_id"]}`, writer.CodeObjectIDMetadataInvalid},
+		"an empty key":       {`{"v":1,"paths":["a..b"]}`, writer.CodeObjectIDMetadataInvalid},
+		"a bad escape":       {`{"v":1,"paths":["a\\x"]}`, writer.CodeObjectIDMetadataInvalid},
+		"not a hex string":   {`{"v":1,"paths":["ref"]}`, writer.CodeObjectIDValueInvalid},
+		"not a string":       {`{"v":1,"paths":["n"]}`, writer.CodeObjectIDValueInvalid},
+	}
+	for name, tc := range bad {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w, coll := newWriter(t)
+			rec := marked(record(opencdc.OperationCreate, id, fields{"_id": id, "ref": "not-hex", "n": 5}), tc.value)
+
+			wantCode(t, w.Write(t.Context(), rec), tc.code)
+			if n := count(t, coll); n != 0 {
+				t.Fatalf("a refused record must write nothing, got %d documents", n)
+			}
+		})
+	}
 }
 
 // Records for one key are written in the order they arrive: the document the

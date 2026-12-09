@@ -19,10 +19,8 @@ package destination
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/codec"
 	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
 	"github.com/conduitio/conduit-commons/opencdc"
@@ -76,6 +74,20 @@ func (d *Destination) Open(ctx context.Context) error {
 		}
 	}
 
+	// guard: object-id-coercion-required tests=TestDestination_Open_RequiresObjectIDCoercion
+	// A record without mongo.objectIdFields does not say which of its strings are
+	// ObjectIDs. Converting all of them rewrites strings that only look like one;
+	// converting none breaks a pipeline that relied on it. The choice is the user's.
+	if d.config.ObjectIDCoercion == "" {
+		return &writer.CodedError{
+			Code: writer.CodeObjectIDCoercionRequired,
+			Msg:  "objectIdCoercion is not set",
+			Fix: "set objectIdCoercion to \"hexStrings\" to convert every 24-character hex string in records " +
+				"that do not list their ObjectID fields (what earlier versions did), or to \"none\" to keep them " +
+				"strings; records from the MongoDB source list their ObjectID fields and ignore this setting",
+		}
+	}
+
 	var err error
 	opts := withMajorityWriteConcern(d.config.GetClientOptions()).SetRegistry(newBSONCodecRegistry())
 
@@ -97,7 +109,8 @@ func (d *Destination) Open(ctx context.Context) error {
 		return fmt.Errorf("get mongo collection: %w", err)
 	}
 
-	d.writer = writer.NewWriter(collection, writer.WithUpdateMode(writer.UpdateMode(d.config.UpdateMode)))
+	d.writer = writer.NewWriter(collection, writer.WithUpdateMode(writer.UpdateMode(d.config.UpdateMode)),
+		writer.WithObjectIDCoercion(writer.ObjectIDCoercion(d.config.ObjectIDCoercion)))
 
 	return nil
 }
@@ -130,7 +143,6 @@ func (d *Destination) closeClient(ctx context.Context) {
 
 func newBSONCodecRegistry() *bsoncodec.Registry {
 	registry := bson.NewRegistry()
-	registry.RegisterKindEncoder(reflect.String, codec.StringObjectIDCodec{})
 
 	return registry
 }

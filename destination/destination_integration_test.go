@@ -363,5 +363,6 @@ func prepareConfig(t *testing.T, cfg *destination.Config) {
 		t.Logf("config validation error: %v", err)
 	}
 
-	cfg.UpdateMode = "replace" // no default: the destination refuses to open without one
+	cfg.UpdateMode = "replace"          // no default: the destination refuses to open without one
+	cfg.ObjectIDCoercion = "hexStrings" // likewise; the tests write records without mongo.objectIdFields
 }

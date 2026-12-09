@@ -68,6 +68,19 @@ when it cannot tell. Rolling back to an earlier version restarts a snapshot
 that was in progress from its beginning (documents are delivered again, none are
 skipped).
 
+### ObjectIDs
+
+The payload carries an ObjectID as its 24-character hex string, so a
+destination that is not MongoDB sees plain strings. The record metadata
+`mongo.objectIdFields` says which fields were ObjectIDs, so a MongoDB
+destination can write them back as ObjectIDs without turning other strings that
+look like one into ObjectIDs. Its value is JSON, format version 1:
+`{"v":1,"paths":["_id","ref","nested.r","arr.0"]}`. A path is the keys from the
+root to the value, joined with dots; an array element is its index; a dot or a
+backslash inside a key is escaped with a backslash. The paths of the key and of
+the payload share one list. Every record carries the metadata, with an empty
+list when it holds no ObjectID.
+
 ### Error codes
 
 | code | meaning | what to do |
@@ -139,6 +152,29 @@ does not fit an `int64` is refused with `mongo.destination.number_not_representa
 BSON types other than these (int32, Decimal128, dates) are not preserved by
 the record format.
 
+### ObjectIDs: `objectIdCoercion`
+
+Records from the MongoDB source list their ObjectID fields in the metadata
+`mongo.objectIdFields`; the destination converts exactly those fields to
+ObjectIDs (the key and the payload, nested and array fields included) and keeps
+every other string a string, whatever `objectIdCoercion` says. A listed field that
+does not hold a 24-character hex string, a list the destination cannot read, or a
+version of it it does not know, stops the write with a code.
+
+A record without the metadata (from another source, or after a processor removed
+it) does not say which strings are ObjectIDs. `objectIdCoercion` decides, and it
+has no default: the destination refuses to open
+(`mongo.destination.object_id_coercion_required`) until it is set.
+`hexStrings` converts every 24-character hex string, in any field, to an ObjectID,
+which is what earlier versions did to every record; `none` keeps every string a
+string.
+
+**Upgrading.** Set `objectIdCoercion`. Pipelines from the MongoDB source of this
+version need neither value to keep their ObjectIDs. If the source is an older
+version of this connector, its records carry no list: use `hexStrings` to keep
+the earlier behavior. Strings that only look like an ObjectID were rewritten as
+ObjectIDs by earlier versions; they are no longer.
+
 ### Upgrading: `updateMode` has no default
 
 `updateMode` must be set to `replace` or `merge`; the destination refuses to
@@ -163,6 +199,9 @@ it, otherwise, it uses it as it is.
 | code | meaning | what to do |
 | --- | --- | --- |
 | `mongo.destination.key_missing` | An update or delete has no key and its document has no `_id`. | Make the source set the key, or add a processor that sets it from `_id`. |
+| `mongo.destination.object_id_coercion_required` | `objectIdCoercion` is not set. | Set it to `hexStrings` or `none`; see "ObjectIDs: `objectIdCoercion`" above. |
+| `mongo.destination.object_id_metadata_invalid` | `mongo.objectIdFields` cannot be read, or has a version this connector does not know. | Do not edit it; remove it to write the record under `objectIdCoercion`. |
+| `mongo.destination.object_id_value_invalid` | A field listed in `mongo.objectIdFields` does not hold a 24-character hex string. | A processor changed the field; keep it a hex string or remove the metadata. |
 | `mongo.destination.update_mode_required` | `updateMode` is not set. | Set it to `replace` or `merge`; see "Upgrading" above. |
 | `mongo.destination.number_not_representable` | An integer in a record does not fit an `int64`. | Send it as a string or keep it within range. |
 | `mongo.destination.empty_payload` | A create or update has no document. | Check for a processor that removes the payload. |
@@ -364,6 +403,17 @@ pipelines:
           # Type: string
           # Required: no
           auth.username: ""
+          # ObjectIDCoercion is what the destination does with a hex string in a
+          # record that does not list its ObjectID fields in
+          # `mongo.objectIdFields`, and it has no default: the destination
+          # refuses to open until it is set. `hexStrings` converts every
+          # 24-character hex string, in any field, to an ObjectID (what earlier
+          # versions did to every record). `none` keeps every string a string.
+          # Records from the MongoDB source list their ObjectID fields, and then
+          # only those fields are converted whatever this says.
+          # Type: string
+          # Required: no
+          objectIdCoercion: ""
           # UpdateMode is how an update record is applied, and it has no
           # default: the destination refuses to open until it is set. `replace`
           # writes the record's document over the stored one, so every field the

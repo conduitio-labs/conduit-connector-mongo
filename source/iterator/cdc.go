@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/bson"
@@ -104,6 +105,10 @@ type changeStreamEvent struct {
 		// Collection is the name of a collection where the event occurred.
 		Collection string `bson:"coll"`
 	} `bson:"ns"`
+	// objectIDPaths lists the fields of the event whose values are ObjectIDs; see
+	// [common.MetadataObjectIDFields]. It is read from the raw event, where the type
+	// is still known.
+	objectIDPaths []string
 	// To is the namespace a collection was renamed to (rename events).
 	To struct {
 		Database   string `bson:"db"`
@@ -137,6 +142,8 @@ func (e changeStreamEvent) toRecord(acceptRounded bool) (opencdc.Record, error) 
 	metadata := make(opencdc.Metadata)
 	metadata.SetCollection(e.Namespace.Collection)
 	metadata.SetCreatedAt(e.WallTime)
+	// guard: objectid-marked tests=TestExternalState_MongoToMongoKeepsObjectIDs
+	metadata[common.MetadataObjectIDFields] = common.EncodeObjectIDFields(e.objectIDPaths)
 
 	switch e.OperationType {
 	case operationTypeInsert:
@@ -288,12 +295,42 @@ func (c *cdc) next(_ context.Context) (opencdc.Record, error) {
 		return opencdc.Record{}, fmt.Errorf("decode change stream event: %w", err)
 	}
 
+	event.objectIDPaths = eventObjectIDPaths(c.changeStream.Current)
+
 	record, err := event.toRecord(c.acceptRounded)
 	if err != nil {
 		return opencdc.Record{}, fmt.Errorf("convert event to opencdc.Record: %w", err)
 	}
 
 	return record, nil
+}
+
+// eventObjectIDPaths returns the paths of the ObjectIDs in the key and the
+// document of a raw change stream event, as one list.
+func eventObjectIDPaths(event bson.Raw) []string {
+	var paths []string
+	for _, field := range []string{"documentKey", "fullDocument"} {
+		v, err := event.LookupErr(field)
+		if err != nil || v.Type != bson.TypeEmbeddedDocument {
+			continue
+		}
+		paths = common.ObjectIDPaths(v.Document(), paths)
+	}
+
+	return dedupe(paths)
+}
+
+func dedupe(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := in[:0:0]
+	for _, p := range in {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+
+	return out
 }
 
 // stop stops the iterator.

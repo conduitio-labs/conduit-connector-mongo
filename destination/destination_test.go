@@ -16,6 +16,7 @@ package destination
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/mock"
@@ -98,5 +99,28 @@ func TestDestination_Open_RequiresUpdateMode(t *testing.T) {
 	bad := Config{UpdateMode: "overwrite"}
 	if err := bad.Validate(t.Context()); err == nil {
 		t.Fatal("an unknown updateMode must be rejected")
+	}
+}
+
+// A record without mongo.objectIdFields does not say which of its strings are
+// ObjectIDs, and there is no default for what to do.
+func TestDestination_Open_RequiresObjectIDCoercion(t *testing.T) {
+	t.Parallel()
+
+	d := Destination{config: Config{UpdateMode: "replace"}}
+
+	err := d.Open(t.Context())
+
+	var coded *writer.CodedError
+	if !errors.As(err, &coded) || coded.Code != writer.CodeObjectIDCoercionRequired {
+		t.Fatalf("want code %q, got %v", writer.CodeObjectIDCoercionRequired, err)
+	}
+	if !strings.Contains(err.Error(), "objectIdCoercion") {
+		t.Fatalf("the error must name the setting, got %v", err)
+	}
+
+	bad := Config{ObjectIDCoercion: "all"}
+	if err := bad.Validate(t.Context()); err == nil {
+		t.Fatal("an unknown objectIdCoercion must be rejected")
 	}
 }
