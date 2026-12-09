@@ -106,7 +106,17 @@ type changeStreamEvent struct {
 }
 
 // toRecord converts the underlying [changeStreamEvent] to an [opencdc.Record].
-func (e changeStreamEvent) toRecord() (opencdc.Record, error) {
+func (e changeStreamEvent) toRecord(acceptRounded bool) (opencdc.Record, error) {
+	// guard: record-number-exact tests=TestExternalState_Int64BeyondDoubleRange
+	if !acceptRounded {
+		if err := checkNumbers(e.FullDocument); err != nil {
+			return opencdc.Record{}, err
+		}
+		if err := checkNumbers(e.DocumentKey); err != nil {
+			return opencdc.Record{}, err
+		}
+	}
+
 	position := &position{
 		Mode:        modeCDC,
 		ResumeToken: e.ID,
@@ -195,6 +205,8 @@ func (e changeStreamEvent) invalidatedError() error {
 // [Change Stream]: https://www.mongodb.com/docs/manual/changeStreams/.
 type cdc struct {
 	changeStream *mongo.ChangeStream
+	// acceptRounded lets int64 values beyond 2^53 through; see [checkNumbers].
+	acceptRounded bool
 }
 
 // newCDC creates a new instance of the [cdc].
@@ -270,7 +282,7 @@ func (c *cdc) next(_ context.Context) (opencdc.Record, error) {
 		return opencdc.Record{}, fmt.Errorf("decode change stream event: %w", err)
 	}
 
-	record, err := event.toRecord()
+	record, err := event.toRecord(c.acceptRounded)
 	if err != nil {
 		return opencdc.Record{}, fmt.Errorf("convert event to opencdc.Record: %w", err)
 	}

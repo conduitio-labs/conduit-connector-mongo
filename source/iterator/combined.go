@@ -45,6 +45,9 @@ type CombinedParams struct {
 	Snapshot      bool
 	OrderingField string
 	SDKPosition   opencdc.Position
+	// AcceptInt64RoundedToDouble lets documents with an int64 beyond 2^53 through,
+	// knowing Conduit rounds them to a double. See [checkNumbers].
+	AcceptInt64RoundedToDouble bool
 }
 
 // NewCombined creates a new instance of the [Combined].
@@ -56,9 +59,16 @@ func NewCombined(ctx context.Context, params CombinedParams) (*Combined, error) 
 		return nil, fmt.Errorf("parse sdk position: %w", err)
 	}
 
+	if err := upgradePosition(ctx, params.Collection, params.OrderingField, position); err != nil {
+		return nil, err
+	}
+
 	// create the CDC iterator in any case in order to properly
 	// switch after the snapshot and start consuming events starting from the current time
 	combined.cdc, err = newCDC(ctx, params.Collection, position)
+	if combined.cdc != nil {
+		combined.cdc.acceptRounded = params.AcceptInt64RoundedToDouble
+	}
 	if err != nil {
 		if !strings.Contains(err.Error(), matchProjectStageErrMessage) {
 			return nil, fmt.Errorf("init cdc iterator: %w", err)
@@ -69,6 +79,7 @@ func NewCombined(ctx context.Context, params CombinedParams) (*Combined, error) 
 			orderingField: params.OrderingField,
 			batchSize:     params.BatchSize,
 			position:      position,
+			acceptRounded: params.AcceptInt64RoundedToDouble,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("init polling snapshot: %w", err)
@@ -107,6 +118,7 @@ func NewCombined(ctx context.Context, params CombinedParams) (*Combined, error) 
 			batchSize:     params.BatchSize,
 			position:      position,
 			resumeToken:   resumeToken,
+			acceptRounded: params.AcceptInt64RoundedToDouble,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("init snapshot iterator: %w", err)
