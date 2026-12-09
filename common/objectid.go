@@ -15,11 +15,11 @@
 package common
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
-	"strings"
 
 	"go.mongodb.org/mongo-driver/bson"
 )
@@ -31,128 +31,135 @@ import (
 const MetadataObjectIDFields = "mongo.objectIdFields"
 
 // ObjectIDFieldsVersion is the version of the [ObjectIDFields] format.
-const ObjectIDFieldsVersion = 1
+const ObjectIDFieldsVersion = 2
 
-// ObjectIDFields is the value of [MetadataObjectIDFields], format version 1.
+// objectIDHexLen is the length of an ObjectID in hex.
+const objectIDHexLen = 24
+
+// ObjectIDFields is the value of [MetadataObjectIDFields], format version 2:
 //
-// A path is the keys from the root of the record to the value, joined with dots.
-// An array element is its index. A dot or a backslash inside a key is escaped
-// with a backslash. The paths of the key and of the payload share one list: the
-// _id of a key and the _id of its document are one path.
+//	{"v":2,"fields":[{"path":["_id"],"hex":"507f..."},{"path":["arr",0],"hex":"..."}]}
+//
+// A path is the keys from the root of the record to the value, as a JSON array: a
+// document key is a string (any string, empty and dotted ones included), an array
+// index is a number. Each field also carries the hex string the value had when the
+// source read it, so the destination can tell that a processor renamed the field or
+// changed its value, and refuse instead of converting something else. The paths of
+// the key and of the payload share one list: the _id of a key and the _id of its
+// document are one field.
 type ObjectIDFields struct {
-	Version int      `json:"v"`
-	Paths   []string `json:"paths"`
+	Version int             `json:"v"`
+	Fields  []ObjectIDField `json:"fields"`
 }
 
-// EncodeObjectIDFields returns the metadata value for the paths.
-func EncodeObjectIDFields(paths []string) string {
-	sorted := append([]string{}, paths...)
-	sort.Strings(sorted)
+// ObjectIDField is one ObjectID of a record.
+type ObjectIDField struct {
+	// Path is the keys (string) and array indexes (int) to the value.
+	Path []any `json:"path"`
+	// Hex is the value as the payload carries it.
+	Hex string `json:"hex"`
+}
 
-	//nolint:errchkjson // strings only
-	out, _ := json.Marshal(ObjectIDFields{Version: ObjectIDFieldsVersion, Paths: sorted})
+// EncodeObjectIDFields returns the metadata value for the fields, in a stable order.
+func EncodeObjectIDFields(fields []ObjectIDField) string {
+	type keyed struct {
+		key string
+		f   ObjectIDField
+	}
 
-	return string(out)
+	ks := make([]keyed, 0, len(fields))
+	for _, f := range fields {
+		k, _ := json.Marshal(f.Path) //nolint:errchkjson // strings and ints only
+		ks = append(ks, keyed{string(k), f})
+	}
+	sort.Slice(ks, func(i, j int) bool { return ks[i].key < ks[j].key })
+
+	out := ObjectIDFields{Version: ObjectIDFieldsVersion, Fields: make([]ObjectIDField, 0, len(ks))}
+	for _, k := range ks {
+		out.Fields = append(out.Fields, k.f)
+	}
+
+	b, _ := json.Marshal(out) //nolint:errchkjson // strings and ints only
+
+	return string(b)
 }
 
 // DecodeObjectIDFields parses the metadata value. It refuses a version it does not
-// know and a malformed path instead of guessing.
-func DecodeObjectIDFields(value string) ([]string, error) {
+// know, a malformed path and a value that is not a 24-character hex string, instead
+// of guessing.
+func DecodeObjectIDFields(value string) ([]ObjectIDField, error) {
+	dec := json.NewDecoder(bytes.NewReader([]byte(value)))
+	dec.UseNumber()
+	dec.DisallowUnknownFields()
+
 	var f ObjectIDFields
-	if err := json.Unmarshal([]byte(value), &f); err != nil {
-		return nil, fmt.Errorf("%s is not valid JSON: %w", MetadataObjectIDFields, err)
+	if err := dec.Decode(&f); err != nil {
+		return nil, fmt.Errorf("%s is not valid: %w", MetadataObjectIDFields, err)
 	}
 	if f.Version != ObjectIDFieldsVersion {
 		return nil, fmt.Errorf("%s has version %d, this connector reads version %d",
 			MetadataObjectIDFields, f.Version, ObjectIDFieldsVersion)
 	}
-	for _, p := range f.Paths {
-		if _, err := SplitPath(p); err != nil {
-			return nil, err
+
+	for i := range f.Fields {
+		fd := &f.Fields[i]
+		if len(fd.Path) == 0 {
+			return nil, fmt.Errorf("%s has a field with an empty path", MetadataObjectIDFields)
 		}
-	}
-
-	return f.Paths, nil
-}
-
-func escapeKey(k string) string {
-	return strings.NewReplacer(`\`, `\\`, ".", `\.`).Replace(k)
-}
-
-// SplitPath splits a path into its keys.
-func SplitPath(path string) ([]string, error) {
-	var (
-		out []string
-		cur strings.Builder
-	)
-
-	esc := false
-	for _, r := range path {
-		switch {
-		case esc:
-			if r != '.' && r != '\\' {
-				return nil, fmt.Errorf("path %q has the unknown escape \\%c", path, r)
+		for j, k := range fd.Path {
+			switch x := k.(type) {
+			case string:
+			case json.Number:
+				n, err := x.Int64()
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("%s: path %v has the index %s, want a non-negative integer",
+						MetadataObjectIDFields, fd.Path, x)
+				}
+				fd.Path[j] = int(n)
+			default:
+				return nil, fmt.Errorf("%s: path %v has %v (%T), want a string or an index",
+					MetadataObjectIDFields, fd.Path, k, k)
 			}
-			cur.WriteRune(r)
-			esc = false
-		case r == '\\':
-			esc = true
-		case r == '.':
-			out = append(out, cur.String())
-			cur.Reset()
-		default:
-			cur.WriteRune(r)
 		}
-	}
-	if esc {
-		return nil, fmt.Errorf("path %q ends in a backslash", path)
-	}
-
-	out = append(out, cur.String())
-	for _, k := range out {
-		if k == "" {
-			return nil, fmt.Errorf("path %q has an empty key", path)
+		if b, err := hex.DecodeString(fd.Hex); err != nil || len(fd.Hex) != objectIDHexLen || len(b) != 12 {
+			return nil, fmt.Errorf("%s: path %v has the value %q, want 24 hex characters",
+				MetadataObjectIDFields, fd.Path, fd.Hex)
 		}
 	}
 
-	return out, nil
+	return f.Fields, nil
 }
 
-// ObjectIDPaths returns the paths of every ObjectID in the document, arrays and
-// nested documents included, appended to out.
-func ObjectIDPaths(doc bson.Raw, out []string) []string {
-	return walkObjectIDs(doc, "", out)
+// ObjectIDFieldsOf returns every ObjectID in the document, arrays and nested
+// documents included, appended to out.
+func ObjectIDFieldsOf(doc bson.Raw, out []ObjectIDField) []ObjectIDField {
+	return walkObjectIDs(doc, nil, false, out)
 }
 
-func walkObjectIDs(doc bson.Raw, prefix string, out []string) []string {
+func walkObjectIDs(doc bson.Raw, prefix []any, isArray bool, out []ObjectIDField) []ObjectIDField {
 	elems, err := doc.Elements()
 	if err != nil {
 		return out
 	}
 
-	for _, e := range elems {
-		path := escapeKey(e.Key())
-		if prefix != "" {
-			path = prefix + "." + path
+	for i, e := range elems {
+		key := any(e.Key())
+		if isArray {
+			key = i
 		}
+
+		path := append(append([]any{}, prefix...), key)
 
 		v := e.Value()
 		switch v.Type {
 		case bson.TypeObjectID:
-			out = append(out, path)
+			out = append(out, ObjectIDField{Path: path, Hex: v.ObjectID().Hex()})
 		case bson.TypeEmbeddedDocument:
-			out = walkObjectIDs(v.Document(), path, out)
+			out = walkObjectIDs(v.Document(), path, false, out)
 		case bson.TypeArray:
-			out = walkObjectIDs(v.Array(), path, out)
+			out = walkObjectIDs(v.Array(), path, true, out)
 		}
 	}
 
 	return out
-}
-
-// Index returns the array index a path key stands for.
-func Index(key string) (int, bool) {
-	i, err := strconv.Atoi(key)
-
-	return i, err == nil && i >= 0
 }

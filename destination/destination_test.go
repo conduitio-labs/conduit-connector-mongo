@@ -15,9 +15,13 @@
 package destination
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
+
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/bsonrw"
 
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/mock"
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
@@ -122,5 +126,39 @@ func TestDestination_Open_RequiresObjectIDCoercion(t *testing.T) {
 	bad := Config{ObjectIDCoercion: "all"}
 	if err := bad.Validate(t.Context()); err == nil {
 		t.Fatal("an unknown objectIdCoercion must be rejected")
+	}
+}
+
+// The destination's registry must not turn a string into an ObjectID. The earlier
+// version registered a codec that did it for every 24-character hex string, in any
+// field, whatever the record said.
+func TestNewBSONCodecRegistry_ConvertsNoString(t *testing.T) {
+	t.Parallel()
+
+	const hex = "507f1f77bcf86cd799439011"
+
+	var buf bytes.Buffer
+
+	vw, err := bsonrw.NewBSONValueWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := bson.NewEncoder(vw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.SetRegistry(newBSONCodecRegistry()); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(bson.M{"s": hex, "n": bson.M{"s": hex}, "a": []any{hex}}); err != nil {
+		t.Fatal(err)
+	}
+	b := buf.Bytes()
+
+	for _, path := range [][]string{{"s"}, {"n", "s"}, {"a", "0"}} {
+		v, err := bson.Raw(b).LookupErr(path...)
+		if err != nil || v.Type != bson.TypeString {
+			t.Fatalf("%v: want a string, got %v %v", path, v.Type, err)
+		}
 	}
 }

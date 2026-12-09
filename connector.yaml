@@ -73,12 +73,13 @@ specification:
     destination that is not MongoDB sees plain strings. The record metadata
     `mongo.objectIdFields` says which fields were ObjectIDs, so a MongoDB
     destination can write them back as ObjectIDs without turning other strings that
-    look like one into ObjectIDs. Its value is JSON, format version 1:
-    `{"v":1,"paths":["_id","ref","nested.r","arr.0"]}`. A path is the keys from the
-    root to the value, joined with dots; an array element is its index; a dot or a
-    backslash inside a key is escaped with a backslash. The paths of the key and of
-    the payload share one list. Every record carries the metadata, with an empty
-    list when it holds no ObjectID.
+    look like one into ObjectIDs. Its value is JSON, format version 2:
+    `{"v":2,"fields":[{"path":["_id"],"hex":"507f..."},{"path":["arr",0],"hex":"..."}]}`.
+    A `path` is the keys from the root to the value as a JSON array: a document key
+    is a string (any string, an empty or a dotted one too), an array index is a
+    number. `hex` is the value the field held. The paths of the key and of the
+    payload share one list. Every record carries the metadata, with an empty list
+    when it holds no ObjectID.
 
     ### Error codes
 
@@ -156,9 +157,20 @@ specification:
     Records from the MongoDB source list their ObjectID fields in the metadata
     `mongo.objectIdFields`; the destination converts exactly those fields to
     ObjectIDs (the key and the payload, nested and array fields included) and keeps
-    every other string a string, whatever `objectIdCoercion` says. A listed field that
-    does not hold a 24-character hex string, a list the destination cannot read, or a
-    version of it it does not know, stops the write with a code.
+    every other string a string, whatever `objectIdCoercion` says. It checks the list
+    against the record, and stops the write with a code instead of converting
+    something the list no longer describes:
+
+    - a listed field that is not in the record (a processor renamed or removed it):
+      `mongo.objectid.path_missing`;
+    - a listed field that holds a value other than the hex string the source listed:
+      `mongo.objectid.value_changed`;
+    - a list the destination cannot read, or a version of it it does not know:
+      `mongo.destination.object_id_metadata_invalid`.
+
+    A processor that renames or changes an ObjectID field must update or remove
+    `mongo.objectIdFields` too; without the metadata the record is written under
+    `objectIdCoercion`.
 
     A record without the metadata (from another source, or after a processor removed
     it) does not say which strings are ObjectIDs. `objectIdCoercion` decides, and it
@@ -200,7 +212,8 @@ specification:
     | `mongo.destination.key_missing` | An update or delete has no key and its document has no `_id`. | Make the source set the key, or add a processor that sets it from `_id`. |
     | `mongo.destination.object_id_coercion_required` | `objectIdCoercion` is not set. | Set it to `hexStrings` or `none`; see "ObjectIDs: `objectIdCoercion`" above. |
     | `mongo.destination.object_id_metadata_invalid` | `mongo.objectIdFields` cannot be read, or has a version this connector does not know. | Do not edit it; remove it to write the record under `objectIdCoercion`. |
-    | `mongo.destination.object_id_value_invalid` | A field listed in `mongo.objectIdFields` does not hold a 24-character hex string. | A processor changed the field; keep it a hex string or remove the metadata. |
+    | `mongo.objectid.path_missing` | A field listed in `mongo.objectIdFields` is not in the record. | A processor renamed or removed it: update or remove `mongo.objectIdFields` too. Without the metadata `objectIdCoercion` applies. |
+    | `mongo.objectid.value_changed` | A field listed in `mongo.objectIdFields` holds another value than the hex string listed. | Same: update or remove `mongo.objectIdFields`. |
     | `mongo.destination.update_mode_required` | `updateMode` is not set. | Set it to `replace` or `merge`; see "Upgrading" above. |
     | `mongo.destination.number_not_representable` | An integer in a record does not fit an `int64`. | Send it as a string or keep it within range. |
     | `mongo.destination.empty_payload` | A create or update has no document. | Check for a processor that removes the payload. |

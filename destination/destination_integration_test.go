@@ -24,6 +24,7 @@ import (
 
 	"github.com/brianvoe/gofakeit"
 	mongoConn "github.com/conduitio-labs/conduit-connector-mongo"
+	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio-labs/conduit-connector-mongo/destination"
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
 	"github.com/conduitio/conduit-commons/opencdc"
@@ -365,4 +366,67 @@ func prepareConfig(t *testing.T, cfg *destination.Config) {
 
 	cfg.UpdateMode = "replace"          // no default: the destination refuses to open without one
 	cfg.ObjectIDCoercion = "hexStrings" // likewise; the tests write records without mongo.objectIdFields
+}
+
+// Through the whole destination (its client, its registry): with the setting none
+// and the list present, a hex string that is not listed stays a string, and only
+// the listed field becomes an ObjectID. Re-adding a codec that converts every hex
+// string to the destination's registry fails this.
+func TestDestination_Write_unlistedHexStringStaysAString(t *testing.T) {
+	is := is.New(t)
+
+	underTest := destination.NewDestination()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	//nolint:forcetypeassert // we know it's *Config
+	cfg := underTest.Config().(*destination.Config)
+	prepareConfig(t, cfg)
+	cfg.ObjectIDCoercion = "none"
+
+	col, err := getTestCollection(ctx, cfg.URIStr, cfg.Collection)
+	is.NoErr(err)
+
+	t.Cleanup(func() {
+		cleanupCtx := context.WithoutCancel(ctx)
+		is.NoErr(col.Drop(cleanupCtx))
+		is.NoErr(underTest.Teardown(ctx))
+	})
+
+	is.NoErr(underTest.Open(ctx))
+
+	id := primitive.NewObjectID()
+	look := primitive.NewObjectID().Hex()
+	list := common.EncodeObjectIDFields([]common.ObjectIDField{{Path: []any{"_id"}, Hex: id.Hex()}})
+
+	for name, md := range map[string]opencdc.Metadata{
+		"with the list": {common.MetadataObjectIDFields: list},
+		"no list":       nil,
+	} {
+		rec := opencdc.Record{
+			Operation: opencdc.OperationCreate,
+			Metadata:  md,
+			Key:       opencdc.StructuredData{"_id": id.Hex()},
+			Payload:   opencdc.Change{After: opencdc.StructuredData{"_id": id.Hex(), "other": look}},
+		}
+		n, err := underTest.Write(ctx, []opencdc.Record{rec})
+		is.NoErr(err)
+		is.Equal(n, 1)
+
+		var raw bson.Raw
+		filter := bson.M{"_id": id}
+		if md == nil {
+			filter = bson.M{"_id": id.Hex()} // none: the _id stays a string too
+		}
+		is.NoErr(col.FindOne(ctx, filter).Decode(&raw))
+
+		v, err := raw.LookupErr("other")
+		is.NoErr(err)
+		if v.Type != bson.TypeString {
+			t.Fatalf("%s: the unlisted hex string became %s", name, v.Type)
+		}
+		_, err = col.DeleteMany(ctx, bson.M{})
+		is.NoErr(err)
+	}
 }

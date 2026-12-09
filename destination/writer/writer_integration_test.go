@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
 	"github.com/conduitio/conduit-commons/opencdc"
 	"go.mongodb.org/mongo-driver/bson"
@@ -411,77 +412,175 @@ func marked(rec opencdc.Record, value string) opencdc.Record {
 	return rec
 }
 
-// With the list, only the listed fields are converted; a malformed list, a version
-// this connector does not know, or a listed field that is not a hex string stops the
-// write with a code instead of being guessed.
-func TestWriter_ObjectIDFieldsMetadata(t *testing.T) {
+// meta builds mongo.objectIdFields the way the source does: each path with the hex
+// value it held. A path element that is an int is an array index.
+func meta(fs ...common.ObjectIDField) string { return common.EncodeObjectIDFields(fs) }
+
+func oidField(hex string, path ...any) common.ObjectIDField {
+	return common.ObjectIDField{Path: path, Hex: hex}
+}
+
+// With the list, only the listed fields are converted, under either setting.
+func TestWriter_OnlyListedFieldsAreConverted(t *testing.T) {
 	t.Parallel()
 
 	id := hexID()
+	ref := hexID()
 	look := hexID() // a string that merely looks like an ObjectID
 
-	t.Run("only the listed fields are converted, under either setting", func(t *testing.T) {
-		t.Parallel()
+	for _, mode := range []writer.ObjectIDCoercion{writer.ObjectIDNone, writer.ObjectIDHexStrings} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
 
-		for _, mode := range []writer.ObjectIDCoercion{writer.ObjectIDNone, writer.ObjectIDHexStrings} {
 			w, coll := newWriter(t, writer.WithObjectIDCoercion(mode))
 			rec := marked(record(opencdc.OperationCreate, id, fields{
-				"_id": id, "ref": id, "other": look, "n": fields{"r": id, "s": look}, "a": []any{id, look},
-			}), `{"v":1,"paths":["_id","ref","n.r","a.0"]}`)
+				"_id": id, "ref": ref, "other": look, "": ref, "a.b": ref,
+				"n": fields{"r": ref, "s": look}, "a": []any{ref, look},
+			}), meta(
+				oidField(id, "_id"), oidField(ref, "ref"), oidField(ref, "n", "r"), oidField(ref, "a", 0),
+				oidField(ref, ""), oidField(ref, "a.b"),
+			))
 			mustWrite(t, w, rec)
 
 			oid, _ := primitive.ObjectIDFromHex(id)
 			var raw bson.Raw
 			if err := coll.FindOne(t.Context(), bson.M{"_id": oid}).Decode(&raw); err != nil {
-				t.Fatalf("%s: %v", mode, err)
+				t.Fatal(err)
 			}
-			for k, want := range map[string]bsontype.Type{
-				"ref": bson.TypeObjectID, "other": bson.TypeString, "n.r": bson.TypeObjectID,
-				"n.s": bson.TypeString, "a.0": bson.TypeObjectID, "a.1": bson.TypeString,
+			for _, tc := range []struct {
+				path []string
+				want bsontype.Type
+			}{
+				{[]string{"ref"}, bson.TypeObjectID},
+				{[]string{"other"}, bson.TypeString},
+				{[]string{"n", "r"}, bson.TypeObjectID},
+				{[]string{"n", "s"}, bson.TypeString},
+				{[]string{"a", "0"}, bson.TypeObjectID},
+				{[]string{"a", "1"}, bson.TypeString},
+				{[]string{""}, bson.TypeObjectID},
+				{[]string{"a.b"}, bson.TypeObjectID},
 			} {
-				v, err := raw.LookupErr(strings.Split(k, ".")...)
-				if err != nil || v.Type != want {
-					t.Fatalf("%s, %s: want %s, got %v %v", mode, k, want, v.Type, err)
+				v, err := raw.LookupErr(tc.path...)
+				if err != nil || v.Type != tc.want {
+					t.Fatalf("%q: want %s, got %v %v", tc.path, tc.want, v.Type, err)
 				}
 			}
-		}
-	})
+		})
+	}
+}
+
+func TestWriter_ObjectIDFieldsMetadata(t *testing.T) {
+	t.Parallel()
+
+	id := hexID()
+	ref := hexID()
+	other := hexID()
 
 	t.Run("a delete is found by its ObjectID key", func(t *testing.T) {
 		t.Parallel()
 
 		w, coll := newWriter(t)
-		mustWrite(t, w, marked(record(opencdc.OperationCreate, id, fields{"_id": id}), `{"v":1,"paths":["_id"]}`))
-		mustWrite(t, w, marked(record(opencdc.OperationDelete, id, nil), `{"v":1,"paths":["_id"]}`))
+		mustWrite(t, w, marked(record(opencdc.OperationCreate, id, fields{"_id": id}), meta(oidField(id, "_id"))))
+		mustWrite(t, w, marked(record(opencdc.OperationDelete, id, nil), meta(oidField(id, "_id"))))
 		if n := count(t, coll); n != 0 {
 			t.Fatalf("the delete did not find the document: %d left", n)
 		}
 	})
 
-	bad := map[string]struct {
-		value string
-		code  string
+	cases := map[string]struct {
+		rec  opencdc.Record
+		code string
 	}{
-		"not JSON":           {`paths: _id`, writer.CodeObjectIDMetadataInvalid},
-		"an unknown version": {`{"v":2,"paths":["_id"]}`, writer.CodeObjectIDMetadataInvalid},
-		"an empty key":       {`{"v":1,"paths":["a..b"]}`, writer.CodeObjectIDMetadataInvalid},
-		"a bad escape":       {`{"v":1,"paths":["a\\x"]}`, writer.CodeObjectIDMetadataInvalid},
-		"not a hex string":   {`{"v":1,"paths":["ref"]}`, writer.CodeObjectIDValueInvalid},
-		"not a string":       {`{"v":1,"paths":["n"]}`, writer.CodeObjectIDValueInvalid},
+		// a processor renamed the field: the listed path is gone. Before, it was skipped
+		// and the ObjectID was written as a string.
+		"a listed field was renamed": {
+			marked(
+				record(opencdc.OperationCreate, id, fields{"_id": id, "renamed": ref}),
+				meta(oidField(id, "_id"), oidField(ref, "ref")),
+			),
+			writer.CodeObjectIDPathMissing,
+		},
+		// after the rename, another hex string sits under the old name: converting it
+		// would be a guess, and the old value is no longer there.
+		"another hex string under the old name": {
+			marked(
+				record(opencdc.OperationCreate, id, fields{"_id": id, "ref": other}),
+				meta(oidField(id, "_id"), oidField(ref, "ref")),
+			),
+			writer.CodeObjectIDValueChanged,
+		},
+		"a nested path is gone": {
+			marked(
+				record(opencdc.OperationCreate, id, fields{"_id": id, "n": fields{}}),
+				meta(oidField(id, "_id"), oidField(ref, "n", "r")),
+			),
+			writer.CodeObjectIDPathMissing,
+		},
+		"an array index is gone": {
+			marked(
+				record(opencdc.OperationCreate, id, fields{"_id": id, "a": []any{}}),
+				meta(oidField(id, "_id"), oidField(ref, "a", 0)),
+			),
+			writer.CodeObjectIDPathMissing,
+		},
+		"the value is not a string": {
+			marked(
+				record(opencdc.OperationCreate, id, fields{"_id": id, "ref": 5}),
+				meta(oidField(id, "_id"), oidField(ref, "ref")),
+			),
+			writer.CodeObjectIDValueChanged,
+		},
+		"not JSON": {
+			marked(record(opencdc.OperationCreate, id, fields{"_id": id}),
+				`paths: _id`),
+			writer.CodeObjectIDMetadataInvalid,
+		},
+		"version 1 is not read": {
+			marked(record(opencdc.OperationCreate, id, fields{"_id": id}),
+				`{"v":1,"paths":["_id"]}`),
+			writer.CodeObjectIDMetadataInvalid,
+		},
+		"an unknown version": {
+			marked(record(opencdc.OperationCreate, id, fields{"_id": id}),
+				`{"v":3,"fields":[]}`),
+			writer.CodeObjectIDMetadataInvalid,
+		},
+		"an empty path": {
+			marked(record(opencdc.OperationCreate, id, fields{"_id": id}), `{"v":2,"fields":[{"path":[],"hex":"`+id+`"}]}`),
+			writer.CodeObjectIDMetadataInvalid,
+		},
+		"a negative index": {
+			marked(record(opencdc.OperationCreate, id, fields{"_id": id}),
+				`{"v":2,"fields":[{"path":["a",-1],"hex":"`+id+`"}]}`),
+			writer.CodeObjectIDMetadataInvalid,
+		},
+		"a stored value that is not hex": {
+			marked(record(opencdc.OperationCreate, id, fields{"_id": id}), `{"v":2,"fields":[{"path":["a"],"hex":"nope"}]}`),
+			writer.CodeObjectIDMetadataInvalid,
+		},
 	}
-	for name, tc := range bad {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			w, coll := newWriter(t)
-			rec := marked(record(opencdc.OperationCreate, id, fields{"_id": id, "ref": "not-hex", "n": 5}), tc.value)
 
-			wantCode(t, w.Write(t.Context(), rec), tc.code)
+			wantCode(t, w.Write(t.Context(), tc.rec), tc.code)
 			if n := count(t, coll); n != 0 {
 				t.Fatalf("a refused record must write nothing, got %d documents", n)
 			}
 		})
 	}
+
+	t.Run("without the metadata the setting decides", func(t *testing.T) {
+		t.Parallel()
+
+		w, coll := newWriter(t, writer.WithObjectIDCoercion(writer.ObjectIDNone))
+		mustWrite(t, w, record(opencdc.OperationCreate, "k", fields{"_id": "k", "ref": ref}))
+		if got := typeAt(t, coll, "k", "ref"); got != "string" {
+			t.Fatalf("want string, got %s", got)
+		}
+	})
 }
 
 // Records for one key are written in the order they arrive: the document the

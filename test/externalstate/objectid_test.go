@@ -15,10 +15,13 @@
 package externalstate
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
 	"github.com/conduitio-labs/conduit-connector-mongo/source/iterator"
 	"github.com/conduitio/conduit-commons/opencdc"
@@ -41,6 +44,8 @@ func objectIDTestDoc() bson.D {
 		}},
 		{Key: "arr", Value: bson.A{primitive.NewObjectID(), lookalike}},
 		{Key: "hash", Value: "aaaaaaaaaaaaaaaaaaaaaaaa"},
+		{Key: "", Value: primitive.NewObjectID()},    // an empty key
+		{Key: "a.b", Value: primitive.NewObjectID()}, // a dot inside a key
 		{Key: "n", Value: int32(1)},
 	}
 }
@@ -59,34 +64,29 @@ func insertRaw(t *testing.T, coll *mongo.Collection, doc bson.D) {
 	}
 }
 
+// pathType is a path of a stored document and the BSON type it must have.
+type pathType struct {
+	path []string
+	typ  bsontype.Type
+}
+
 // wantTypes checks the BSON type of each path of the stored document.
-func wantTypes(t *testing.T, coll *mongo.Collection, id primitive.ObjectID, want map[string]bsontype.Type) {
+func wantTypes(t *testing.T, coll *mongo.Collection, id primitive.ObjectID, want []pathType) {
 	t.Helper()
 
 	var raw bson.Raw
 	if err := coll.FindOne(t.Context(), bson.M{"_id": id}).Decode(&raw); err != nil {
 		t.Fatalf("find %s: %v", id.Hex(), err)
 	}
-	for path, typ := range want {
-		var keys []string
-		cur := ""
-		for _, r := range path + "." {
-			if r == '.' {
-				keys = append(keys, cur)
-				cur = ""
-
-				continue
-			}
-			cur += string(r)
-		}
-		v, err := raw.LookupErr(keys...)
+	for _, w := range want {
+		v, err := raw.LookupErr(w.path...)
 		if err != nil {
-			t.Errorf("%s: %v (document %s)", path, err, raw)
+			t.Errorf("%q: %v (document %s)", w.path, err, raw)
 
 			continue
 		}
-		if v.Type != typ {
-			t.Errorf("%s: want %s, got %s", path, typ, v.Type)
+		if v.Type != w.typ {
+			t.Errorf("%q: want %s, got %s", w.path, w.typ, v.Type)
 		}
 	}
 }
@@ -100,10 +100,17 @@ func wantTypes(t *testing.T, coll *mongo.Collection, id primitive.ObjectID, want
 func TestExternalState_MongoToMongoKeepsObjectIDs(t *testing.T) {
 	t.Parallel()
 
-	want := map[string]bsontype.Type{
-		"_id": bson.TypeObjectID, "ref": bson.TypeObjectID, "nested.r": bson.TypeObjectID,
-		"nested.s": bson.TypeString, "arr.0": bson.TypeObjectID, "arr.1": bson.TypeString,
-		"hash": bson.TypeString, "n": bson.TypeInt64,
+	want := []pathType{
+		{[]string{"_id"}, bson.TypeObjectID},
+		{[]string{"ref"}, bson.TypeObjectID},
+		{[]string{"nested", "r"}, bson.TypeObjectID},
+		{[]string{"nested", "s"}, bson.TypeString},
+		{[]string{"arr", "0"}, bson.TypeObjectID},
+		{[]string{"arr", "1"}, bson.TypeString},
+		{[]string{"hash"}, bson.TypeString},
+		{[]string{"n"}, bson.TypeInt64},
+		{[]string{""}, bson.TypeObjectID},
+		{[]string{"a.b"}, bson.TypeObjectID},
 	}
 
 	for _, mode := range []writer.ObjectIDCoercion{writer.ObjectIDNone, writer.ObjectIDHexStrings} {
@@ -180,8 +187,16 @@ func TestExternalState_PayloadKeepsHexStringsAndListsTheObjectIDs(t *testing.T) 
 	}
 
 	raw := recs[0].Metadata["mongo.objectIdFields"]
-	want := `{"v":1,"paths":["_id","arr.0","nested.r","ref"]}`
-	if raw != want {
-		t.Fatalf("mongo.objectIdFields: want %s, got %s", want, raw)
+	fields, err := common.DecodeObjectIDFields(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range fields {
+		b, _ := json.Marshal(f.Path)
+		got = append(got, string(b))
+	}
+	if want := []string{`[""]`, `["_id"]`, `["a.b"]`, `["arr",0]`, `["nested","r"]`, `["ref"]`}; !slices.Equal(got, want) {
+		t.Fatalf("mongo.objectIdFields: want %v, got %v (%s)", want, got, raw)
 	}
 }

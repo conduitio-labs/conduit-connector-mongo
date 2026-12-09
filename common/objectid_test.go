@@ -15,6 +15,7 @@
 package common
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -22,14 +23,14 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-func TestObjectIDPaths(t *testing.T) {
+func TestObjectIDFieldsOf(t *testing.T) {
 	t.Parallel()
 
 	oid := primitive.NewObjectID()
 	raw, err := bson.Marshal(bson.D{
 		{Key: "_id", Value: oid},
 		{Key: "a.b", Value: oid}, // a dot inside a key
-		{Key: `c\d`, Value: oid}, // a backslash inside a key
+		{Key: "", Value: oid},    // an empty key
 		{Key: "s", Value: oid.Hex()},
 		{Key: "n", Value: bson.D{
 			{Key: "r", Value: oid},
@@ -40,42 +41,64 @@ func TestObjectIDPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := ObjectIDPaths(raw, nil)
-	want := []string{"_id", `a\.b`, `c\\d`, "n.r", "n.arr.0", "n.arr.2.z"}
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("want %v, got %v", want, got)
+	got := ObjectIDFieldsOf(raw, nil)
+	paths := make([]string, 0, len(got))
+	for _, f := range got {
+		if f.Hex != oid.Hex() {
+			t.Fatalf("%v holds %s, want %s", f.Path, f.Hex, oid.Hex())
+		}
+		b, _ := json.Marshal(f.Path)
+		paths = append(paths, string(b))
+	}
+	slices.Sort(paths)
+
+	want := []string{`[""]`, `["_id"]`, `["a.b"]`, `["n","arr",0]`, `["n","arr",2,"z"]`, `["n","r"]`}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("want %v, got %v", want, paths)
 	}
 
-	// every path splits back into the keys it came from
-	for _, p := range got {
-		if _, err := SplitPath(p); err != nil {
-			t.Fatalf("%s: %v", p, err)
+	// what is encoded is decoded back, with indexes as ints
+	back, err := DecodeObjectIDFields(EncodeObjectIDFields(got))
+	if err != nil || len(back) != len(got) {
+		t.Fatalf("round trip: %v %v", back, err)
+	}
+	for _, f := range back {
+		for _, k := range f.Path {
+			switch k.(type) {
+			case string, int:
+			default:
+				t.Fatalf("%v: %T", f.Path, k)
+			}
 		}
-	}
-	if keys, _ := SplitPath(`a\.b`); !slices.Equal(keys, []string{"a.b"}) {
-		t.Fatalf("an escaped dot is part of the key, got %v", keys)
-	}
-	if keys, _ := SplitPath(`c\\d`); !slices.Equal(keys, []string{`c\d`}) {
-		t.Fatalf("an escaped backslash is part of the key, got %v", keys)
 	}
 }
 
 func TestDecodeObjectIDFields(t *testing.T) {
 	t.Parallel()
 
-	paths, err := DecodeObjectIDFields(EncodeObjectIDFields([]string{"b", "a"}))
-	if err != nil || !slices.Equal(paths, []string{"a", "b"}) {
-		t.Fatalf("round trip: %v %v", paths, err)
+	const h = "507f1f77bcf86cd799439011"
+
+	for _, ok := range []string{
+		`{"v":2,"fields":[]}`,
+		`{"v":2,"fields":[{"path":[""],"hex":"` + h + `"}]}`,
+		`{"v":2,"fields":[{"path":["a",0,"b"],"hex":"` + h + `"}]}`,
+	} {
+		if _, err := DecodeObjectIDFields(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
 	}
 
-	bads := []string{
-		``, `{`, `{"v":2,"paths":[]}`, `{"v":1,"paths":[""]}`, `{"v":1,"paths":["a."]}`, `{"v":1,"paths":["a\"]}`,
-	}
-	for _, bad := range bads {
+	for _, bad := range []string{
+		``, `{`, `{"v":1,"paths":["a"]}`, `{"v":3,"fields":[]}`,
+		`{"v":2,"fields":[{"path":[],"hex":"` + h + `"}]}`,
+		`{"v":2,"fields":[{"path":[true],"hex":"` + h + `"}]}`,
+		`{"v":2,"fields":[{"path":[1.5],"hex":"` + h + `"}]}`,
+		`{"v":2,"fields":[{"path":[-1],"hex":"` + h + `"}]}`,
+		`{"v":2,"fields":[{"path":["a"],"hex":"abc"}]}`,
+		`{"v":2,"fields":[{"path":["a"],"hex":"` + h + `","x":1}]}`,
+	} {
 		if _, err := DecodeObjectIDFields(bad); err == nil {
-			t.Errorf("%q must be refused", bad)
+			t.Errorf("%s must be refused", bad)
 		}
 	}
 }

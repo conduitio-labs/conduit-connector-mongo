@@ -197,7 +197,7 @@ func (s *snapshot) next(_ context.Context) (opencdc.Record, error) {
 	metadata.SetCreatedAt(time.Now())
 	// guard: objectid-marked tests=TestExternalState_MongoToMongoKeepsObjectIDs
 	metadata[common.MetadataObjectIDFields] = common.EncodeObjectIDFields(
-		dedupe(common.ObjectIDPaths(s.cursor.Current, nil)))
+		dedupe(common.ObjectIDFieldsOf(s.cursor.Current, nil)))
 
 	if s.polling {
 		return sdk.Util.Source.NewRecordCreate(

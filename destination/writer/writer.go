@@ -62,8 +62,10 @@ const (
 	CodeObjectIDCoercionRequired = "mongo.destination.object_id_coercion_required"
 	// CodeObjectIDMetadataInvalid: mongo.objectIdFields cannot be read.
 	CodeObjectIDMetadataInvalid = "mongo.destination.object_id_metadata_invalid"
-	// CodeObjectIDValueInvalid: a field listed as an ObjectID holds something else.
-	CodeObjectIDValueInvalid = "mongo.destination.object_id_value_invalid"
+	// CodeObjectIDPathMissing: a field listed as an ObjectID is not in the record.
+	CodeObjectIDPathMissing = "mongo.objectid.path_missing"
+	// CodeObjectIDValueChanged: a field listed as an ObjectID holds another value.
+	CodeObjectIDValueChanged = "mongo.objectid.value_changed"
 	// CodeDuplicateKey: a unique index other than _id rejected the document.
 	CodeDuplicateKey = "mongo.destination.duplicate_key"
 )
@@ -464,11 +466,13 @@ func convertNumbers(v any) (any, error) {
 // coerce turns the strings that are ObjectIDs into ObjectIDs, in place.
 //
 // The MongoDB source lists the fields whose values were ObjectIDs in
-// mongo.objectIdFields; only those are converted, so a string that merely looks
-// like an ObjectID stays a string. A record without the list (another source, or a
-// processor that dropped the metadata) follows the objectIdCoercion setting. A list
-// that cannot be read, or a listed field that does not hold a hex string, stops the
-// write: guessing would change a value.
+// mongo.objectIdFields, each with the hex string it held. Only those are converted,
+// so a string that merely looks like an ObjectID stays a string. A listed field
+// must still be in the record with the value it had: a processor that renamed it or
+// changed its value would otherwise get an ObjectID where the list no longer
+// describes the record, or a hex string written as a string where it was one, and
+// the write stops with a code instead. A record without the list (another source, or
+// a processor removed the metadata) follows the objectIdCoercion setting.
 //
 // Invariant 6: no silent coercion.
 // guard: objectid-listed-only tests=TestExternalState_MongoToMongoKeepsObjectIDs
@@ -484,7 +488,7 @@ func (w *Writer) coerce(record opencdc.Record, roots ...opencdc.StructuredData) 
 		return nil
 	}
 
-	paths, err := common.DecodeObjectIDFields(raw)
+	fields, err := common.DecodeObjectIDFields(raw)
 	if err != nil {
 		return &CodedError{
 			Code: CodeObjectIDMetadataInvalid, Msg: "the record's mongo.objectIdFields cannot be read",
@@ -492,11 +496,25 @@ func (w *Writer) coerce(record opencdc.Record, roots ...opencdc.StructuredData) 
 		}
 	}
 
-	for _, p := range paths {
-		segs, _ := common.SplitPath(p) // checked by DecodeObjectIDFields
+	// guard: objectid-path-missing tests=TestWriter_ObjectIDFieldsMetadata
+	for _, f := range fields {
+		found := false
+
 		for _, r := range roots {
-			if err := convertAt(r, segs, p); err != nil {
+			ok, err := convertField(r, f)
+			if err != nil {
 				return err
+			}
+			found = found || ok
+		}
+
+		if !found {
+			return &CodedError{
+				Code: CodeObjectIDPathMissing,
+				Msg: fmt.Sprintf("mongo.objectIdFields lists %s as an ObjectID but the record has no such field",
+					pathString(f.Path)),
+				Fix: "a processor renamed or removed the field: it must update or remove mongo.objectIdFields too; " +
+					"without the metadata the record is written under objectIdCoercion",
 			}
 		}
 	}
@@ -504,72 +522,86 @@ func (w *Writer) coerce(record opencdc.Record, roots ...opencdc.StructuredData) 
 	return nil
 }
 
-// convertAt converts the value at the path, when there is one.
-func convertAt(node any, segs []string, path string) error {
-	var slot *any
+func pathString(path []any) string {
+	b, _ := json.Marshal(path) //nolint:errchkjson // strings and ints only
 
-	switch n := node.(type) {
-	case map[string]any:
-		v, ok := n[segs[0]]
-		if !ok {
-			return nil
-		}
-		if len(segs) == 1 {
-			oid, err := toObjectID(v, path)
-			if err != nil {
-				return err
-			}
-			n[segs[0]] = oid
-
-			return nil
-		}
-		slot = &v
-
-	case opencdc.StructuredData:
-		return convertAt(map[string]any(n), segs, path)
-
-	case []any:
-		i, ok := common.Index(segs[0])
-		if !ok || i >= len(n) {
-			return nil
-		}
-		if len(segs) == 1 {
-			oid, err := toObjectID(n[i], path)
-			if err != nil {
-				return err
-			}
-			n[i] = oid
-
-			return nil
-		}
-		slot = &n[i]
-
-	default:
-		return nil
-	}
-
-	return convertAt(*slot, segs[1:], path)
+	return string(b)
 }
 
-func toObjectID(v any, path string) (primitive.ObjectID, error) {
-	str, ok := v.(string)
-	if !ok {
-		return primitive.NilObjectID, objectIDValueInvalid(path, v)
+// convertField converts the value at the field's path, and reports whether the
+// path is in the document. It fails when the value is not the hex string the source
+// listed.
+func convertField(doc any, f common.ObjectIDField) (bool, error) {
+	node := doc
+	last := len(f.Path) - 1
+
+	for i, step := range f.Path {
+		if sd, ok := node.(opencdc.StructuredData); ok {
+			node = map[string]any(sd)
+		}
+
+		var next any
+
+		switch n := node.(type) {
+		case map[string]any:
+			key, ok := step.(string)
+			if !ok {
+				return false, nil
+			}
+			v, ok := n[key]
+			if !ok {
+				return false, nil
+			}
+			if i == last {
+				oid, err := toObjectID(v, f)
+				if err != nil {
+					return true, err
+				}
+				n[key] = oid
+
+				return true, nil
+			}
+			next = v
+
+		case []any:
+			idx, ok := step.(int)
+			if !ok || idx >= len(n) {
+				return false, nil
+			}
+			if i == last {
+				oid, err := toObjectID(n[idx], f)
+				if err != nil {
+					return true, err
+				}
+				n[idx] = oid
+
+				return true, nil
+			}
+			next = n[idx]
+
+		default:
+			return false, nil
+		}
+
+		node = next
 	}
 
-	oid, err := primitive.ObjectIDFromHex(str)
-	if err != nil {
-		return primitive.NilObjectID, objectIDValueInvalid(path, v)
-	}
-
-	return oid, nil
+	return false, nil
 }
 
-func objectIDValueInvalid(path string, v any) error {
-	return &CodedError{
-		Code: CodeObjectIDValueInvalid,
-		Msg:  fmt.Sprintf("%s is listed in mongo.objectIdFields as an ObjectID but holds %v (%T)", path, v, v),
-		Fix:  "a processor changed the field; keep it a 24-character hex string, or remove mongo.objectIdFields",
+func toObjectID(v any, f common.ObjectIDField) (primitive.ObjectID, error) {
+	if str, ok := v.(string); ok && str == f.Hex {
+		if oid, err := primitive.ObjectIDFromHex(str); err == nil {
+			return oid, nil
+		}
+	}
+
+	return primitive.NilObjectID, &CodedError{
+		Code: CodeObjectIDValueChanged,
+		Msg: fmt.Sprintf("mongo.objectIdFields lists %s as the ObjectID %s but the record holds %v (%T)",
+			pathString(f.Path), f.Hex, v, v),
+		Fix: "a processor changed the field: it must update or remove mongo.objectIdFields too; " +
+			"without the metadata the record is written under objectIdCoercion",
 	}
 }
 
