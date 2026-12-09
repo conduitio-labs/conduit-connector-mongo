@@ -50,11 +50,13 @@ type Config struct {
 
 // PollingConfig is the fallback for servers that do not support change streams.
 type PollingConfig struct {
-	// AllowInsertsOnly lets the source poll for new documents when the
-	// server does not support change streams (Azure CosmosDB for MongoDB). Polling
-	// delivers inserts only: updates and deletes are never seen. Without this
-	// setting the source stops with `mongo.cdc.unsupported` instead.
-	AllowInsertsOnly bool `json:"allowInsertsOnly" default:"false"`
+	// AcceptMissedUpdatesDeletesAndLateInserts lets the source poll for new
+	// documents when the server does not support change streams (Azure CosmosDB
+	// for MongoDB). Polling reads documents whose orderingField is greater than the
+	// last one it saw, so it never delivers an update or a delete, and misses an
+	// insert whose orderingField is not greater than the last one read (a late
+	// insert). Without this setting the source stops with `mongo.cdc.unsupported`.
+	AcceptMissedUpdatesDeletesAndLateInserts bool `json:"acceptMissedUpdatesDeletesAndLateInserts" default:"false"`
 }
 
 func (c *Config) Validate(ctx context.Context) error {

@@ -48,9 +48,9 @@ type CombinedParams struct {
 	// AcceptInt64RoundedToDouble lets documents with an int64 beyond 2^53 through,
 	// knowing Conduit rounds them to a double. See [checkNumbers].
 	AcceptInt64RoundedToDouble bool
-	// AllowInsertsOnlyPolling lets the source fall back to polling for new
+	// AcceptMissedUpdatesDeletesAndLateInserts lets the source fall back to polling for new
 	// documents when the server rejects change streams. See [pollingFallback].
-	AllowInsertsOnlyPolling bool
+	AcceptMissedUpdatesDeletesAndLateInserts bool
 }
 
 // NewCombined creates a new instance of the [Combined].
@@ -73,7 +73,7 @@ func NewCombined(ctx context.Context, params CombinedParams) (*Combined, error) 
 		combined.cdc.acceptRounded = params.AcceptInt64RoundedToDouble
 	}
 	if err != nil {
-		if err := pollingFallback(err, params.AllowInsertsOnlyPolling); err != nil {
+		if err := pollingFallback(err, params.AcceptMissedUpdatesDeletesAndLateInserts); err != nil {
 			return nil, err
 		}
 
@@ -221,17 +221,18 @@ func (c *Combined) Stop(ctx context.Context) error {
 // Invariant 3: a change that is neither delivered nor reported is a loss, so the
 // fallback is an explicit, loudly named opt-in and never the default.
 // guard: polling-opt-in tests=TestPollingFallback
-func pollingFallback(err error, allowInsertsOnly bool) error {
+func pollingFallback(err error, acceptMissedUpdatesDeletesAndLateInserts bool) error {
 	if !strings.Contains(err.Error(), matchProjectStageErrMessage) {
 		return fmt.Errorf("init cdc iterator: %w", err)
 	}
 
-	if !allowInsertsOnly {
+	if !acceptMissedUpdatesDeletesAndLateInserts {
 		return newCodedError(CodeChangeStreamUnsupported,
 			"the server does not support the change stream this source needs (Azure CosmosDB for MongoDB "+
-				"answers with a pipeline error); the only fallback polls for new documents and never sees "+
-				"an update or a delete",
-			"set polling.allowInsertsOnly to true if inserts are all you need, or use a server with change streams",
+				"answers with a pipeline error); the only fallback polls for new documents, never sees "+
+				"an update or a delete and misses an insert that is not above the last one read",
+			"set polling.acceptMissedUpdatesDeletesAndLateInserts to true only if you accept those losses, "+
+				"or use a server with change streams",
 			err)
 	}
 
