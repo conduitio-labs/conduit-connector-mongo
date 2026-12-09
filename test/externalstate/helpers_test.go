@@ -69,7 +69,7 @@ func connect(t *testing.T) *mongo.Client {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+	t.Cleanup(func() { _ = client.Disconnect(context.WithoutCancel(t.Context())) })
 
 	return client
 }
@@ -85,7 +85,7 @@ func newCollection(t *testing.T, client *mongo.Client) *mongo.Collection {
 	if err := db.CreateCollection(t.Context(), "c"); err != nil {
 		t.Fatalf("create collection: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Drop(context.Background()) })
+	t.Cleanup(func() { _ = db.Drop(context.WithoutCancel(t.Context())) })
 
 	return db.Collection("c")
 }
@@ -104,7 +104,7 @@ func openStream(t *testing.T, coll *mongo.Collection, pos opencdc.Position) (*it
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
 	}
-	t.Cleanup(func() { _ = it.Stop(context.Background()) })
+	t.Cleanup(func() { _ = it.Stop(context.WithoutCancel(t.Context())) })
 
 	return it, nil
 }

@@ -113,7 +113,6 @@ pipelines:
     connectors:
       - id: example
         plugin: "mongo"
-        type: source
         settings:
           # Collection is the name of a collection the connector must write to
           # (destination) or read from (source).
@@ -232,7 +231,6 @@ pipelines:
     connectors:
       - id: example
         plugin: "mongo"
-        type: destination
         settings:
           # Collection is the name of a collection the connector must write to
           # (destination) or read from (source).
