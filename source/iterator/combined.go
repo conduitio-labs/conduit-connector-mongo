@@ -48,6 +48,9 @@ type CombinedParams struct {
 	// AcceptInt64RoundedToDouble lets documents with an int64 beyond 2^53 through,
 	// knowing Conduit rounds them to a double. See [checkNumbers].
 	AcceptInt64RoundedToDouble bool
+	// AllowInsertsOnlyPolling lets the source fall back to polling for new
+	// documents when the server rejects change streams. See [pollingFallback].
+	AllowInsertsOnlyPolling bool
 }
 
 // NewCombined creates a new instance of the [Combined].
@@ -70,8 +73,8 @@ func NewCombined(ctx context.Context, params CombinedParams) (*Combined, error) 
 		combined.cdc.acceptRounded = params.AcceptInt64RoundedToDouble
 	}
 	if err != nil {
-		if !strings.Contains(err.Error(), matchProjectStageErrMessage) {
-			return nil, fmt.Errorf("init cdc iterator: %w", err)
+		if err := pollingFallback(err, params.AllowInsertsOnlyPolling); err != nil {
+			return nil, err
 		}
 
 		combined.pollingSnapshot, err = newPollingSnapshot(ctx, snapshotParams{
@@ -201,6 +204,35 @@ func (c *Combined) Stop(ctx context.Context) error {
 		if err := c.cdc.stop(ctx); err != nil {
 			return fmt.Errorf("stop cdc: %w", err)
 		}
+	}
+
+	return nil
+}
+
+// pollingFallback decides what a failure to open the change stream means. It
+// returns nil when the source may poll for new documents instead, and an error
+// otherwise.
+//
+// Azure CosmosDB for MongoDB answers the change stream pipeline with
+// [matchProjectStageErrMessage]. The only fallback is polling for documents with a
+// greater ordering field, which sees inserts: an update or a delete is never
+// delivered, and nothing says so.
+//
+// Invariant 3: a change that is neither delivered nor reported is a loss, so the
+// fallback is an explicit, loudly named opt-in and never the default.
+// guard: polling-opt-in tests=TestPollingFallback
+func pollingFallback(err error, allowInsertsOnly bool) error {
+	if !strings.Contains(err.Error(), matchProjectStageErrMessage) {
+		return fmt.Errorf("init cdc iterator: %w", err)
+	}
+
+	if !allowInsertsOnly {
+		return newCodedError(CodeChangeStreamUnsupported,
+			"the server does not support the change stream this source needs (Azure CosmosDB for MongoDB "+
+				"answers with a pipeline error); the only fallback polls for new documents and never sees "+
+				"an update or a delete",
+			"set polling.allowInsertsOnly to true if inserts are all you need, or use a server with change streams",
+			err)
 	}
 
 	return nil

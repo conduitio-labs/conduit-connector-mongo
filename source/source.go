@@ -92,6 +92,7 @@ func (s *Source) Open(ctx context.Context, sdkPosition opencdc.Position) error {
 		Snapshot:                   s.config.Snapshot,
 		OrderingField:              s.config.OrderingField,
 		AcceptInt64RoundedToDouble: s.config.AcceptInt64RoundedToDouble,
+		AllowInsertsOnlyPolling:    s.config.Polling.AllowInsertsOnly,
 		SDKPosition:                sdkPosition,
 	})
 	if err != nil {

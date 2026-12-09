@@ -44,6 +44,17 @@ type Config struct {
 	// 9007199254740992). Without this setting the source stops with
 	// `mongo.record.number_not_representable` on the first such document.
 	AcceptInt64RoundedToDouble bool `json:"acceptInt64RoundedToDouble" default:"false"`
+	// Polling configures the fallback for servers without change streams.
+	Polling PollingConfig `json:"polling"`
+}
+
+// PollingConfig is the fallback for servers that do not support change streams.
+type PollingConfig struct {
+	// AllowInsertsOnly lets the source poll for new documents when the
+	// server does not support change streams (Azure CosmosDB for MongoDB). Polling
+	// delivers inserts only: updates and deletes are never seen. Without this
+	// setting the source stops with `mongo.cdc.unsupported` instead.
+	AllowInsertsOnly bool `json:"allowInsertsOnly" default:"false"`
 }
 
 func (c *Config) Validate(ctx context.Context) error {

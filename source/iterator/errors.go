@@ -26,6 +26,9 @@ const (
 	// CodeStreamInvalidated: the collection or database the change stream
 	// watches was dropped or renamed.
 	CodeStreamInvalidated = "mongo.stream.invalidated"
+	// CodeChangeStreamUnsupported: the server cannot run the change stream the
+	// source needs, and the only fallback sees inserts only.
+	CodeChangeStreamUnsupported = "mongo.cdc.unsupported"
 	// CodeStreamClosed: the server closed the change stream cursor and no event
 	// says why.
 	CodeStreamClosed = "mongo.stream.closed"
