@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/conduitio-labs/conduit-connector-mongo/destination/mock"
+	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
 	"github.com/conduitio/conduit-commons/opencdc"
 	"github.com/matryer/is"
 	"go.uber.org/mock/gomock"
@@ -78,4 +79,24 @@ func TestDestination_Teardown_successWriterIsNil(t *testing.T) {
 
 	err := d.Teardown(ctx)
 	is.NoErr(err)
+}
+
+// There is no default update mode: replace deletes fields a partial record does
+// not carry, merge keeps fields a source dropped.
+func TestDestination_Open_RequiresUpdateMode(t *testing.T) {
+	t.Parallel()
+
+	d := Destination{}
+
+	err := d.Open(t.Context())
+
+	var coded *writer.CodedError
+	if !errors.As(err, &coded) || coded.Code != writer.CodeUpdateModeRequired {
+		t.Fatalf("want code %q, got %v", writer.CodeUpdateModeRequired, err)
+	}
+
+	bad := Config{UpdateMode: "overwrite"}
+	if err := bad.Validate(t.Context()); err == nil {
+		t.Fatal("an unknown updateMode must be rejected")
+	}
 }

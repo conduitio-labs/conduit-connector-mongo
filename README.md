@@ -102,19 +102,65 @@ keys. Because of this, each record is individually parsed and written.
 
 ### Collection name
 
-If a record contains an `opencdc.collection` property in its metadata it will be
-written in that collection, otherwise it will fall back to use the `collection`
-configured in the connector. Thus, a Destination can support multiple
-collections in the same connector, as long as the user has proper access to
-those collections.
+Every record is written to the collection configured in `collection`. The
+`opencdc.collection` metadata of a record is not used to pick a collection. The
+collection must exist when the pipeline starts.
+
+### Delivery semantics
+
+Records are written one at a time, in order, and `Write` reports success for a
+record only after MongoDB has acknowledged it with write concern `majority`
+(unless the connection string sets `w`). A record that is delivered again after
+a crash leaves the collection as one delivery would, so delivery is
+at-least-once and the result is idempotent:
+
+| record | what is written |
+| --- | --- |
+| `create`, `snapshot` | the document replaces any document with the same key, or is inserted. A record with no key and no `_id` is inserted and MongoDB assigns an `_id`. |
+| `update`, `updateMode: replace` | the record's document replaces the stored one, so a field the source dropped is dropped here too. The document is created if it is missing. |
+| `update`, `updateMode: merge` | the fields in the record are set and the others are kept. The document is created if it is missing. Use it when the source sends partial documents. |
+| `update` with no document and `mongo.fullDocumentLookup=missing` | skipped: the MongoDB source sends it when the document was deleted before it could be read, and a `delete` for the key follows. |
+| `delete` | the document with the key is deleted. A document that is already gone is not an error. |
+
+**Ordering per key is required.** Updates create a missing document, so an
+update that is delivered after the `delete` of its key brings the document
+back. A pipeline must deliver the records of one key in order, which the
+MongoDB source does. Do not feed the destination from a source that can
+reorder the records of a key.
+
+Integers are stored as `int64` and other numbers as doubles; an integer that
+does not fit an `int64` is refused with `mongo.destination.number_not_representable`.
+BSON types other than these (int32, Decimal128, dates) are not preserved by
+the record format.
+
+### Upgrading: `updateMode` has no default
+
+`updateMode` must be set to `replace` or `merge`; the destination refuses to
+open (`mongo.destination.update_mode_required`) until it is. `replace` writes
+the record's document over the stored one and so deletes every field the record
+does not carry: right for records with whole documents, such as the MongoDB
+source's, and data loss for partial ones. `merge` sets the fields the record
+carries and keeps the others: right for partial records, and it keeps fields a
+source dropped. Earlier versions always used `merge` semantics without upserting.
+To keep that behavior set `updateMode: merge`.
 
 ### Key handling
 
 The connector uses all keys from an `opencdc.Record` when updating and deleting
-documents.
+documents. A record with no key is matched by the `_id` of its document.
 
 If the `_id` field can be converted to a `bson.ObjectID`, the connector converts
-it, otherwise, it uses it as it is.<!-- /readmegen:description -->
+it, otherwise, it uses it as it is.
+
+### Error codes
+
+| code | meaning | what to do |
+| --- | --- | --- |
+| `mongo.destination.key_missing` | An update or delete has no key and its document has no `_id`. | Make the source set the key, or add a processor that sets it from `_id`. |
+| `mongo.destination.update_mode_required` | `updateMode` is not set. | Set it to `replace` or `merge`; see "Upgrading" above. |
+| `mongo.destination.number_not_representable` | An integer in a record does not fit an `int64`. | Send it as a string or keep it within range. |
+| `mongo.destination.empty_payload` | A create or update has no document. | Check for a processor that removes the payload. |
+| `mongo.destination.duplicate_key` | A unique index other than `_id` rejected the document. | Resolve the clash. The record is retried from the same position. |<!-- /readmegen:description -->
 
 ### Source Configuration Parameters
 
@@ -299,6 +345,17 @@ pipelines:
           # Type: string
           # Required: no
           auth.username: ""
+          # UpdateMode is how an update record is applied, and it has no
+          # default: the destination refuses to open until it is set. `replace`
+          # writes the record's document over the stored one, so every field the
+          # record does not carry is deleted. `merge` sets only the fields the
+          # record carries and keeps the others. Either way the document is
+          # created if it is missing. Choose `replace` when records carry whole
+          # documents (the MongoDB source's do) and `merge` when they carry only
+          # the changed fields.
+          # Type: string
+          # Required: no
+          updateMode: ""
           # URI is the connection string. The URI can contain host names,
           # IPv4/IPv6 literals, or an SRV record.
           # Type: string

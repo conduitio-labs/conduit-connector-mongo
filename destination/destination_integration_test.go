@@ -145,6 +145,8 @@ func TestDestination_Write_updateSuccess(t *testing.T) {
 	//nolint:forcetypeassert // we know it's *Config
 	cfg := underTest.Config().(*destination.Config)
 	prepareConfig(t, cfg)
+	// the update below carries only the changed field
+	cfg.UpdateMode = "merge"
 
 	col, err := getTestCollection(ctx, cfg.URIStr, cfg.Collection)
 	is.NoErr(err)
@@ -360,4 +362,6 @@ func prepareConfig(t *testing.T, cfg *destination.Config) {
 	if err != nil {
 		t.Logf("config validation error: %v", err)
 	}
+
+	cfg.UpdateMode = "replace" // no default: the destination refuses to open without one
 }

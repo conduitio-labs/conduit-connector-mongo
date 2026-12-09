@@ -79,14 +79,26 @@ func TestAcceptance(t *testing.T) {
 		"sdk.schema.extract.payload.enabled": "false",
 	}
 
+	// the destination has no default update mode and refuses to open without one;
+	// the source does not know the parameter. Both use the collection beforeTest picks.
+	dstCfg := map[string]string{"updateMode": "replace"}
+	for k, v := range cfg {
+		dstCfg[k] = v
+	}
+	before := beforeTest(cfg)
+
 	sdk.AcceptanceTest(t, driver{
 		sdk.ConfigurableAcceptanceTestDriver{
 			Config: sdk.ConfigurableAcceptanceTestDriverConfig{
 				Connector:         Connector,
 				SourceConfig:      cfg,
-				DestinationConfig: cfg,
-				BeforeTest:        beforeTest(cfg),
-				AfterTest:         afterTest(cfg),
+				DestinationConfig: dstCfg,
+				BeforeTest: func(t *testing.T) {
+					t.Helper()
+					before(t)
+					dstCfg["collection"] = cfg["collection"]
+				},
+				AfterTest: afterTest(cfg),
 			},
 		},
 	})
