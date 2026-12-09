@@ -15,9 +15,11 @@
 package iterator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -566,6 +568,74 @@ func TestPosition_V1Upgrade(t *testing.T) {
 			}
 			if len(recs) != tt.want {
 				t.Fatalf("want %d records after the position, got %d", tt.want, len(recs))
+			}
+		})
+	}
+}
+
+// A version 1 position holds a number as a JSON number. After the upgrade the
+// snapshot continues after it: the 15 documents read before the position and the 25
+// read after it are all 40, each once. A source that reads the number as
+// something else compares across types and loses most of the rest (30 of 40).
+func TestPosition_V1NumericUpgradeResumes(t *testing.T) {
+	t.Parallel()
+
+	for _, field := range []string{"_id", "k"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+
+			coll := snapshotCollection(t)
+			var docs []bson.D
+			for i := range 40 {
+				id := int32(i) //nolint:gosec // i is below 40
+				docs = append(docs, bson.D{{Key: "_id", Value: id}, {Key: "k", Value: float64(i) + 0.5}})
+			}
+			rawDocs(t, coll, docs)
+
+			first, err := readSnapshot(t, coll, field, 7, nil, 15)
+			if err != nil || len(first) != 15 {
+				t.Fatalf("setup: %d records, %v", len(first), err)
+			}
+
+			// the position a version that wrote JSON would have left at that record
+			last := first[len(first)-1]
+			var element any = float64(14)
+			if field == "k" {
+				element = 14.5
+			}
+			v1 := map[string]any{"mode": "snapshot", "element": element, "maxElement": 39}
+			if field == "k" {
+				v1["elementId"] = 14
+				v1["maxElement"] = 39.5
+			}
+			raw, err := json.Marshal(v1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(last.Position, []byte(`"version"`)) {
+				t.Fatalf("setup: the position was not written as version 2: %s", last.Position)
+			}
+
+			pos, err := parsePosition(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := upgradePosition(t.Context(), coll, field, pos); err != nil {
+				t.Fatal(err)
+			}
+			upgraded, err := pos.marshalSDKPosition()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rest, err := readSnapshot(t, coll, field, 7, upgraded, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all := append(append([]opencdc.Record{}, first...), rest...)
+			if seen := ids(all); len(seen) != 40 || len(all) != 40 {
+				t.Fatalf("want 40 distinct documents once each, got %d distinct in %d records (%d after the position)",
+					len(seen), len(all), len(rest))
 			}
 		})
 	}
