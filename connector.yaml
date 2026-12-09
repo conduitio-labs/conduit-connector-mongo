@@ -63,6 +63,7 @@ specification:
     | `mongo.stream.invalidated` | The collection was dropped or renamed, or its database was dropped. Everything before the event was delivered. | Recreate the collection and reset the pipeline position to start from a new snapshot. Records already delivered are delivered again. |
     | `mongo.stream.closed` | The server closed the change stream cursor and no event says why. | Restart the pipeline. If it repeats, reset the position. |
     | `mongo.resume.history_lost` | The position's resume token is older than the oplog, so changes since the last delivered record are gone. | Reset the position to start from a new snapshot, and size the oplog (`replSetResizeOplog`) for the longest outage you accept. |
+    | `mongo.snapshot.ordering_field_unusable` | Some documents have no value in `orderingField`, a null, or a value of another type than the largest one, so the snapshot would skip them. Checked once, when a snapshot starts. | Use a field every document has with one type (the default `_id`), or add the value. |
     | `mongo.resume.token_invalid` | The server rejected the resume token (the collection was recreated, or the position belongs to another deployment). | Reset the position to start from a new snapshot. |
 
     > **Warning**
@@ -173,7 +174,10 @@ specification:
       - name: orderingField
         description: |-
           OrderingField is the name of a field that is used for ordering
-          collection documents when capturing a snapshot.
+          collection documents when capturing a snapshot. It must hold a value of
+          one type (numbers, strings, dates or ObjectIds) in every document, or the
+          source stops with `mongo.snapshot.ordering_field_unusable`. It does not
+          have to be unique: ties are broken by `_id`.
         type: string
         default: _id
         validations: []

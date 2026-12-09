@@ -29,6 +29,9 @@ const (
 	// CodeStreamClosed: the server closed the change stream cursor and no event
 	// says why.
 	CodeStreamClosed = "mongo.stream.closed"
+	// CodeSnapshotOrderingField: documents the snapshot cannot reach with the
+	// configured orderingField.
+	CodeSnapshotOrderingField = "mongo.snapshot.ordering_field_unusable"
 	// CodeResumeHistoryLost: the resume token is older than the oplog.
 	CodeResumeHistoryLost = "mongo.resume.history_lost"
 	// CodeResumeTokenInvalid: the server rejected the resume token.

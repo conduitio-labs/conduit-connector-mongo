@@ -43,6 +43,11 @@ type position struct {
 	// Element is a value of the last processed element by the snapshot capture.
 	// This value is used if the mode is snapshot.
 	Element any `json:"element,omitempty"`
+	// ElementID is the _id of the last processed element. With an ordering
+	// field that is not unique it breaks ties, so a batch boundary inside a run
+	// of equal values neither skips nor repeats documents. Positions written
+	// before it existed have none; see [snapshot.loadBatch].
+	ElementID any `json:"elementId,omitempty"`
 	// MaxElement is a max value of an ordering field
 	// at the start of a snapshot.
 	// This value is used if the mode is snapshot.

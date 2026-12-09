@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/conduitio/conduit-commons/opencdc"
@@ -25,6 +26,13 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
+)
+
+const (
+	// typeNumber is the $type alias of every numeric BSON type.
+	typeNumber = "number"
+	// opGreater is the $gt query operator.
+	opGreater = "$gt"
 )
 
 // idFieldName is a reserved name for use as a primary key in MongoDB.
@@ -72,6 +80,12 @@ func newSnapshot(ctx context.Context, params snapshotParams) (*snapshot, error) 
 		orderingFieldMaxValue, err = getMaxFieldValue(ctx, params.collection, params.orderingField)
 		if err != nil && !errors.Is(err, errNoDocuments) {
 			return nil, fmt.Errorf("get ordering field max value: %w", err)
+		}
+
+		if err == nil {
+			if err := checkOrderingField(ctx, params.collection, params.orderingField); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -129,6 +143,16 @@ func (s *snapshot) next(_ context.Context) (opencdc.Record, error) {
 		return opencdc.Record{}, fmt.Errorf("decode element: %w", err)
 	}
 
+	// guard: snapshot-null-ordering-value tests=TestSnapshot_OrderingFieldUnusable
+	// A document with no value to page on makes the next page start where this
+	// one did: the same documents are read again, for ever.
+	if element[s.orderingField] == nil {
+		return opencdc.Record{}, newCodedError(CodeSnapshotOrderingField,
+			fmt.Sprintf("a document has no value in orderingField %q, so the snapshot cannot continue after it",
+				s.orderingField),
+			"set orderingField to a field present in every document, for example _id, or add the value", nil)
+	}
+
 	// if the snapshot is polling new items,
 	// we mark its position as CDC to identify it during pauses correctly
 	mode := modeSnapshot
@@ -140,6 +164,7 @@ func (s *snapshot) next(_ context.Context) (opencdc.Record, error) {
 	position := &position{
 		Mode:        mode,
 		Element:     element[s.orderingField],
+		ElementID:   element[idFieldName],
 		MaxElement:  s.orderingFieldMaxValue,
 		ResumeToken: s.resumeToken,
 	}
@@ -186,25 +211,22 @@ func (s *snapshot) stop(ctx context.Context) error {
 
 // loadBatch finds a batch of documents in a MongoDB collection, based on the snapshot's
 // collection, orderingField, batchSize, and the current position.
+//
+// Invariant 3: the page boundary must not skip a document. Paging on
+// {orderingField: {$gt: last}} skips every remaining document that shares the
+// last value when the field is not unique (50 documents in 5 groups, batch 7:
+// 35 delivered). Rows are therefore ordered by (orderingField, _id) and the next
+// page starts after the pair.
+// guard: snapshot-tiebreak tests=TestSnapshot_DuplicateOrderingValues
 func (s *snapshot) loadBatch(ctx context.Context) error {
-	opts := options.Find().
-		SetSort(bson.M{s.orderingField: 1}).
-		SetLimit(int64(s.batchSize))
-
-	orderingFieldFilter := bson.M{}
-	// if the snapshot ordering field max value is not nil,
-	// we'll ask for documents that are less or equal to that value
-	if s.orderingFieldMaxValue != nil {
-		orderingFieldFilter["$lte"] = s.orderingFieldMaxValue
-	}
-	// if the snapshot position is not nil and its element is not empty,
-	// we'll do cursor-based pagination and ask for documents that are greater
-	// than the element
-	if s.position != nil && s.position.Element != nil {
-		orderingFieldFilter["$gt"] = s.position.Element
+	sort := bson.D{{Key: s.orderingField, Value: 1}}
+	if s.orderingField != idFieldName {
+		sort = append(sort, bson.E{Key: idFieldName, Value: 1})
 	}
 
-	cursor, err := s.collection.Find(ctx, bson.M{s.orderingField: orderingFieldFilter}, opts)
+	opts := options.Find().SetSort(sort).SetLimit(int64(s.batchSize))
+
+	cursor, err := s.collection.Find(ctx, s.batchFilter(), opts)
 	if err != nil {
 		return fmt.Errorf("execute find: %w", err)
 	}
@@ -212,6 +234,136 @@ func (s *snapshot) loadBatch(ctx context.Context) error {
 	s.cursor = cursor
 
 	return nil
+}
+
+// batchFilter returns the filter of the next page.
+func (s *snapshot) batchFilter() bson.M {
+	var conditions bson.A
+
+	// if the snapshot ordering field max value is not nil,
+	// we'll ask for documents that are less or equal to that value
+	if s.orderingFieldMaxValue != nil {
+		conditions = append(conditions, bson.M{s.orderingField: bson.M{"$lte": s.orderingFieldMaxValue}})
+	}
+
+	// if the snapshot position is not nil and its element is not empty,
+	// we'll do cursor-based pagination and ask for documents that follow the element
+	if s.position != nil && s.position.Element != nil {
+		conditions = append(conditions, s.after())
+	}
+
+	switch len(conditions) {
+	case 0:
+		return bson.M{}
+	case 1:
+		if m, ok := conditions[0].(bson.M); ok {
+			return m
+		}
+	}
+
+	return bson.M{"$and": conditions}
+}
+
+// after returns the condition for the documents that follow the position.
+func (s *snapshot) after() bson.M {
+	element := s.position.Element
+
+	switch {
+	case s.orderingField == idFieldName:
+		return bson.M{idFieldName: bson.M{opGreater: element}}
+
+	case s.position.ElementID != nil:
+		return bson.M{"$or": bson.A{
+			bson.M{s.orderingField: bson.M{opGreater: element}},
+			bson.M{"$and": bson.A{
+				bson.M{s.orderingField: element},
+				bson.M{idFieldName: bson.M{opGreater: s.position.ElementID}},
+			}},
+		}}
+
+	default:
+		// A position written before ElementID existed. Re-reading the documents
+		// that share the last value delivers some twice (at-least-once); the
+		// old condition skipped them.
+		return bson.M{s.orderingField: bson.M{"$gte": element}}
+	}
+}
+
+// typeAlias returns the $type alias of the BSON types an orderingField may hold.
+// All numeric types share one comparison bracket, so they share one alias.
+func typeAlias(value bson.RawValue) (string, bool) {
+	switch value.Type {
+	case bson.TypeDouble, bson.TypeInt32, bson.TypeInt64, bson.TypeDecimal128:
+		return typeNumber, true
+	case bson.TypeString:
+		return "string", true
+	case bson.TypeObjectID:
+		return "objectId", true
+	case bson.TypeDateTime:
+		return "date", true
+	case bson.TypeTimestamp:
+		return "timestamp", true
+	case bson.TypeBoolean:
+		return "bool", true
+	case bson.TypeBinary:
+		return "binData", true
+	default:
+		return "", false
+	}
+}
+
+// checkOrderingField fails closed when the snapshot cannot reach every document.
+//
+// The snapshot reads {orderingField: {$lte: max}} in order. A document with no
+// value in that field, a null, or a value of another BSON type than the maximum
+// falls outside the comparison and is never read, with no error.
+//
+// Invariant 3: a document that is neither delivered nor reported is a loss.
+// guard: snapshot-ordering-field-check tests=TestSnapshot_OrderingFieldUnusable
+func checkOrderingField(ctx context.Context, collection *mongo.Collection, field string) error {
+	maxDoc := collection.FindOne(ctx, bson.M{}, options.FindOne().SetSort(bson.M{field: -1}))
+
+	raw, err := maxDoc.Raw()
+	if err != nil {
+		return fmt.Errorf("read the document with the largest %q: %w", field, err)
+	}
+
+	value, err := raw.LookupErr(strings.Split(field, ".")...)
+	if err != nil {
+		return orderingFieldError(field, 0, "") // the "largest" has none: every document lacks it, or it sorts first
+	}
+
+	alias, ok := typeAlias(value)
+	if !ok {
+		return newCodedError(CodeSnapshotOrderingField,
+			fmt.Sprintf("orderingField %q holds %s values, which cannot be paged in order", field, value.Type),
+			"set orderingField to a field of numbers, strings, dates or ObjectIds present in every document, "+
+				"for example _id", nil)
+	}
+
+	n, err := collection.CountDocuments(ctx, bson.M{field: bson.M{"$not": bson.M{"$type": alias}}})
+	if err != nil {
+		return fmt.Errorf("count documents without a usable %q: %w", field, err)
+	}
+
+	if n > 0 {
+		return orderingFieldError(field, n, alias)
+	}
+
+	return nil
+}
+
+func orderingFieldError(field string, n int64, alias string) error {
+	msg := fmt.Sprintf("orderingField %q is missing, null or not a %s in %d documents; "+
+		"the snapshot would skip them without a trace", field, alias, n)
+	if alias == "" {
+		msg = fmt.Sprintf("orderingField %q is missing from the document that sorts last; "+
+			"the snapshot would skip documents without a trace", field)
+	}
+
+	return newCodedError(CodeSnapshotOrderingField, msg,
+		"set orderingField to a field present in every document with one type, for example _id, "+
+			"or add the value to those documents", nil)
 }
 
 // getMaxFieldValue returns the maximum field value that can be found in a MongoDB collection.

@@ -33,7 +33,10 @@ type Config struct {
 	// of the entire collection before starting CDC mode.
 	Snapshot bool `json:"snapshot" default:"true"`
 	// OrderingField is the name of a field that is used for ordering
-	// collection documents when capturing a snapshot.
+	// collection documents when capturing a snapshot. It must hold a value of
+	// one type (numbers, strings, dates or ObjectIds) in every document, or the
+	// source stops with `mongo.snapshot.ordering_field_unusable`. It does not
+	// have to be unique: ties are broken by `_id`.
 	OrderingField string `json:"orderingField" default:"_id"`
 }
 
