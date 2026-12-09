@@ -51,14 +51,14 @@ func snapshotCollection(t *testing.T) *mongo.Collection {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+	t.Cleanup(func() { _ = client.Disconnect(context.WithoutCancel(t.Context())) })
 
 	sum := sha256.Sum256([]byte(t.Name()))
 	db := client.Database("snap_" + hex.EncodeToString(sum[:8]))
 	if err := db.Drop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Drop(context.Background()) })
+	t.Cleanup(func() { _ = db.Drop(context.WithoutCancel(t.Context())) })
 
 	return db.Collection("c")
 }
@@ -84,7 +84,7 @@ func readSnapshot(
 	if err != nil {
 		return nil, err
 	}
-	t.Cleanup(func() { _ = it.stop(context.Background()) })
+	t.Cleanup(func() { _ = it.stop(context.WithoutCancel(t.Context())) })
 
 	var out []opencdc.Record
 	for limit == 0 || len(out) < limit {
@@ -258,7 +258,7 @@ func TestSnapshot_OrderingFieldUnusable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = it.stop(context.Background()) })
+		t.Cleanup(func() { _ = it.stop(context.WithoutCancel(t.Context())) })
 
 		if _, err := coll.InsertOne(t.Context(), bson.M{"other": 1}); err != nil {
 			t.Fatal(err)
