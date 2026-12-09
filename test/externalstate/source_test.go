@@ -223,9 +223,9 @@ func TestExternalState_OplogRolledPastToken(t *testing.T) {
 	}
 
 	admin := client.Database("admin")
-	resize := bson.D{{Key: "replSetResizeOplog", Value: 1}, {Key: "size", Value: 990}}
+	resize := bson.D{{Key: "replSetResizeOplog", Value: 1}, {Key: "size", Value: float64(990)}}
 	if err := admin.RunCommand(t.Context(), resize).Err(); err != nil {
-		t.Skipf("cannot shrink the oplog on this server: %v", err)
+		t.Fatalf("cannot shrink the oplog on this server: %v", err)
 	}
 
 	junk := client.Database(dbName(t)).Collection("junk")
