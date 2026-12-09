@@ -17,7 +17,6 @@ package externalstate
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -64,7 +63,7 @@ func TestKill9Helper(t *testing.T) {
 		t.Skip("runs only as a child of TestSource_Kill9_ResumesWithoutLoss")
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	src := source.NewSource()
 	cfg := map[string]string{
@@ -92,7 +91,7 @@ func TestKill9Helper(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	out, err := os.OpenFile( //nolint:gosec // a path the parent test gave this test binary
+	out, err := os.OpenFile(
 		os.Getenv(childOut), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600,
 	)
 	if err != nil {
