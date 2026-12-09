@@ -172,6 +172,37 @@ func readDelivered(t *testing.T, path string) []delivered {
 	return out
 }
 
+// modeOf returns the mode of a position: "snapshot" or "cdc".
+func modeOf(pos opencdc.Position) string {
+	var p struct {
+		Mode string `json:"mode"`
+	}
+	_ = json.Unmarshal(pos, &p)
+
+	return p.Mode
+}
+
+// waitForStreamLines waits until the child reported at least n records read from
+// the change stream (positions in mode cdc).
+func waitForStreamLines(t *testing.T, path string, n int, timeout time.Duration) {
+	t.Helper()
+
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		stream := 0
+		for _, d := range readDelivered(t, path) {
+			if modeOf(d.Position) == "cdc" {
+				stream++
+			}
+		}
+		if stream >= n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the child read fewer than %d stream records within %v", n, timeout)
+}
+
 // waitForLines waits until the child reported at least n records.
 func waitForLines(t *testing.T, path string, n int, timeout time.Duration) {
 	t.Helper()
@@ -192,7 +223,7 @@ func TestSource_Kill9_ResumesWithoutLoss(t *testing.T) {
 	client := connect(t)
 	coll := newCollection(t, client)
 
-	const snapshotDocs, cdcDocs = 1500, 600
+	const snapshotDocs, streamRound, streamRounds = 1500, 120, 4
 	docs := make([]any, 0, snapshotDocs)
 	for i := range snapshotDocs {
 		docs = append(docs, bson.M{"n": i})
@@ -201,25 +232,37 @@ func TestSource_Kill9_ResumesWithoutLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := snapshotDocs + cdcDocs
+	want := snapshotDocs + streamRound*streamRounds
 	seen := map[string]int{}
 	var pos opencdc.Position
 	const inFlight = 5 // records the child read that the parent does not count as acknowledged
 
-	for kill := range 6 {
-		if kill == 2 { // the stream phase: documents written while the source is up or down
-			more := make([]any, 0, cdcDocs)
-			for i := range cdcDocs {
-				more = append(more, bson.M{"n": snapshotDocs + i})
+	// Kills 0 and 1 land in the snapshot. Kills 2 to 5 land in the stream: before
+	// each, documents are written while the source is down, so they can only reach
+	// it through the resume token, and the parent waits until the child has read
+	// stream records before it kills. From kill 3 on, the position the child
+	// resumes from is a stream position whose token has advanced.
+	for kill := range 2 + streamRounds {
+		inStream := kill >= 2
+		if inStream {
+			more := make([]any, 0, streamRound)
+			for i := range streamRound {
+				more = append(more, bson.M{"n": snapshotDocs + (kill-2)*streamRound + i})
 			}
 			if _, err := coll.InsertMany(t.Context(), more); err != nil {
 				t.Fatal(err)
 			}
 		}
+		if kill >= 3 && modeOf(pos) != "cdc" {
+			t.Fatalf("kill %d resumes from a %q position, want a stream position", kill, modeOf(pos))
+		}
 
 		cmd, out := startChild(t, coll.Name(), pos)
-		// a different instant every time: 40 to 440 records in
-		waitForLines(t, out, 40+kill*80, 60*time.Second)
+		if inStream {
+			waitForStreamLines(t, out, 30+kill*5, 60*time.Second)
+		} else {
+			waitForLines(t, out, 40+kill*360, 60*time.Second)
+		}
 		if err := cmd.Process.Kill(); err != nil {
 			t.Fatalf("kill: %v", err)
 		}
@@ -234,7 +277,8 @@ func TestSource_Kill9_ResumesWithoutLoss(t *testing.T) {
 			seen[d.ID]++
 		}
 		pos = acked[len(acked)-1].Position
-		t.Logf("kill %d: child read %d records, %d counted as acknowledged", kill, len(lines), len(acked))
+		t.Logf("kill %d (%s): child read %d records, %d counted as acknowledged",
+			kill, modeOf(lines[len(lines)-1].Position), len(lines), len(acked))
 	}
 
 	// a last child drains what is left; the parent stops it once everything is in
