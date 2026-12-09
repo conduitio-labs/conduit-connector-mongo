@@ -22,9 +22,17 @@ import (
 	sdk "github.com/conduitio/conduit-connector-sdk"
 )
 
+// Config contains destination-specific configurable values.
 type Config struct {
 	sdk.DefaultDestinationMiddleware
 	config.Config
+
+	// UpdateMode is how an update record is applied. `replace` writes the
+	// record's document over the stored one, so a field the source dropped is
+	// dropped here too. `merge` sets only the fields the record carries and keeps
+	// the others, for sources that send partial documents. Either way the
+	// document is created if it is missing.
+	UpdateMode string `json:"updateMode" default:"replace" validate:"inclusion=replace|merge"`
 }
 
 func (c *Config) Validate(ctx context.Context) error {

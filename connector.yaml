@@ -87,19 +87,44 @@ specification:
 
     ### Collection name
 
-    If a record contains an `opencdc.collection` property in its metadata it will be
-    written in that collection, otherwise it will fall back to use the `collection`
-    configured in the connector. Thus, a Destination can support multiple
-    collections in the same connector, as long as the user has proper access to
-    those collections.
+    Every record is written to the collection configured in `collection`. The
+    `opencdc.collection` metadata of a record is not used to pick a collection. The
+    collection must exist when the pipeline starts.
+
+    ### Delivery semantics
+
+    Records are written one at a time, in order, and `Write` reports success for a
+    record only after MongoDB has acknowledged it with write concern `majority`
+    (unless the connection string sets `w`). A record that is delivered again after
+    a crash leaves the collection as one delivery would, so delivery is
+    at-least-once and the result is idempotent:
+
+    | record | what is written |
+    | --- | --- |
+    | `create`, `snapshot` | the document replaces any document with the same key, or is inserted. A record with no key and no `_id` is inserted and MongoDB assigns an `_id`. |
+    | `update`, `updateMode: replace` (default) | the record's document replaces the stored one, so a field the source dropped is dropped here too. The document is created if it is missing. |
+    | `update`, `updateMode: merge` | the fields in the record are set and the others are kept. The document is created if it is missing. Use it when the source sends partial documents. |
+    | `update` with no document and `mongo.fullDocumentLookup=missing` | skipped: the MongoDB source sends it when the document was deleted before it could be read, and a `delete` for the key follows. |
+    | `delete` | the document with the key is deleted. A document that is already gone is not an error. |
+
+    Numbers in a payload reach the destination as JSON numbers, so they are stored
+    as doubles.
 
     ### Key handling
 
     The connector uses all keys from an `opencdc.Record` when updating and deleting
-    documents.
+    documents. A record with no key is matched by the `_id` of its document.
 
     If the `_id` field can be converted to a `bson.ObjectID`, the connector converts
     it, otherwise, it uses it as it is.
+
+    ### Error codes
+
+    | code | meaning | what to do |
+    | --- | --- | --- |
+    | `mongo.destination.key_missing` | An update or delete has no key and its document has no `_id`. | Make the source set the key, or add a processor that sets it from `_id`. |
+    | `mongo.destination.empty_payload` | A create or update has no document. | Check for a processor that removes the payload. |
+    | `mongo.destination.duplicate_key` | A unique index other than `_id` rejected the document. | Resolve the clash. The record is retried from the same position. |
   version: v0.3.1
   author: Meroxa, Inc.
   source:
@@ -310,6 +335,18 @@ specification:
         type: string
         default: ""
         validations: []
+      - name: updateMode
+        description: |-
+          UpdateMode is how an update record is applied. `replace` writes the
+          record's document over the stored one, so a field the source dropped is
+          dropped here too. `merge` sets only the fields the record carries and keeps
+          the others, for sources that send partial documents. Either way the
+          document is created if it is missing.
+        type: string
+        default: replace
+        validations:
+          - type: inclusion
+            value: replace,merge
       - name: uri
         description: |-
           URI is the connection string.
