@@ -14,7 +14,61 @@
 
 package iterator
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
+
+// Stable error codes returned by the source. They are part of the connector's
+// public contract: operators and tools match on the code, not on the message.
+// Each one is documented in the README with what to do.
+const (
+	// CodeStreamInvalidated: the collection or database the change stream
+	// watches was dropped or renamed.
+	CodeStreamInvalidated = "mongo.stream.invalidated"
+	// CodeStreamClosed: the server closed the change stream cursor and no event
+	// says why.
+	CodeStreamClosed = "mongo.stream.closed"
+	// CodeResumeHistoryLost: the resume token is older than the oplog.
+	CodeResumeHistoryLost = "mongo.resume.history_lost"
+	// CodeResumeTokenInvalid: the server rejected the resume token.
+	CodeResumeTokenInvalid = "mongo.resume.token_invalid"
+)
+
+// MongoDB server error codes the source maps to stable codes.
+const (
+	serverCodeInvalidResumeToken      = 260
+	serverCodeChangeStreamFatalError  = 280
+	serverCodeChangeStreamHistoryLost = 286
+)
+
+// CodedError is an error with a stable code, a message and a suggested fix.
+type CodedError struct {
+	Code string
+	Msg  string
+	Fix  string
+	Err  error
+}
+
+func newCodedError(code, msg, fix string, err error) *CodedError {
+	return &CodedError{Code: code, Msg: msg, Fix: fix, Err: err}
+}
+
+// Error implements error.
+func (e *CodedError) Error() string {
+	s := fmt.Sprintf("%s: %s", e.Code, e.Msg)
+	if e.Fix != "" {
+		s += " (fix: " + e.Fix + ")"
+	}
+	if e.Err != nil {
+		s += ": " + e.Err.Error()
+	}
+
+	return s
+}
+
+// Unwrap returns the wrapped error.
+func (e *CodedError) Unwrap() error { return e.Err }
 
 var (
 	// ErrNoIterator occurs when the [Combined] has no any underlying iterators.
