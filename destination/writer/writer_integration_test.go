@@ -50,14 +50,14 @@ func newWriter(t *testing.T, opts ...writer.Option) (*writer.Writer, *mongo.Coll
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+	t.Cleanup(func() { _ = client.Disconnect(context.WithoutCancel(t.Context())) })
 
 	sum := sha256.Sum256([]byte(t.Name()))
 	db := client.Database("writer_" + hex.EncodeToString(sum[:8]))
 	if err := db.Drop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Drop(context.Background()) })
+	t.Cleanup(func() { _ = db.Drop(context.WithoutCancel(t.Context())) })
 
 	coll := db.Collection("c")
 
