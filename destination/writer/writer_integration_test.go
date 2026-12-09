@@ -294,3 +294,57 @@ func TestWriter_MergeMode(t *testing.T) {
 		t.Fatal("the update with nothing to set did not create the missing document")
 	}
 }
+
+// Integers are stored exactly. json.Unmarshal turned every number into a float64,
+// so 9007199254740993 was stored as 9007199254740992.
+func TestWriter_Int64IsStoredExactly(t *testing.T) {
+	t.Parallel()
+
+	const big = int64(1<<53) + 1
+
+	w, coll := newWriter(t)
+	doc := fields{"_id": int64(7), "n": big, "nested": fields{"m": big}}
+	mustWrite(t, w, record(opencdc.OperationCreate, int64(7), doc))
+
+	var got bson.M
+	if err := coll.FindOne(t.Context(), bson.M{"_id": int64(7)}).Decode(&got); err != nil {
+		t.Fatalf("a numeric _id must be found as the integer it was: %v", err)
+	}
+	if got["n"] != big {
+		t.Fatalf("want the int64 %d, got %v (%T)", big, got["n"], got["n"])
+	}
+	if nested, _ := got["nested"].(bson.M); nested["m"] != big {
+		t.Fatalf("a nested number lost its digits: %v", got["nested"])
+	}
+
+	t.Run("an integer beyond int64 is refused", func(t *testing.T) {
+		t.Parallel()
+
+		w, _ := newWriter(t)
+		rec := opencdc.Record{
+			Operation: opencdc.OperationCreate,
+			Key:       opencdc.StructuredData{"_id": "x"},
+			Payload:   opencdc.Change{After: opencdc.RawData(`{"_id":"x","n":18446744073709551616}`)},
+		}
+		wantCode(t, w.Write(t.Context(), rec), writer.CodeNumberNotRepresentable)
+	})
+
+	t.Run("a double stays a double", func(t *testing.T) {
+		t.Parallel()
+
+		w, coll := newWriter(t)
+		rec := opencdc.Record{
+			Operation: opencdc.OperationCreate,
+			Key:       opencdc.StructuredData{"_id": "d"},
+			Payload:   opencdc.Change{After: opencdc.RawData(`{"_id":"d","x":0.1,"e":1e3}`)},
+		}
+		mustWrite(t, w, rec)
+		var doc bson.M
+		if err := coll.FindOne(t.Context(), bson.M{"_id": "d"}).Decode(&doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["x"] != 0.1 || doc["e"] != float64(1000) {
+			t.Fatalf("want doubles, got %v", doc)
+		}
+	})
+}

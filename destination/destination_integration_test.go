@@ -362,4 +362,6 @@ func prepareConfig(t *testing.T, cfg *destination.Config) {
 	if err != nil {
 		t.Logf("config validation error: %v", err)
 	}
+
+	cfg.UpdateMode = "replace" // no default: the destination refuses to open without one
 }

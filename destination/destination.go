@@ -58,6 +58,20 @@ func NewDestination() sdk.Destination {
 
 // Open makes sure everything is prepared to receive records.
 func (d *Destination) Open(ctx context.Context) error {
+	// guard: update-mode-required tests=TestDestination_Open_RequiresUpdateMode
+	// An update written in the wrong mode either deletes fields the record does
+	// not carry (replace) or keeps fields the source dropped (merge). There is no
+	// default that is safe for both kinds of source, so the choice is the user's.
+	if d.config.UpdateMode == "" {
+		return &writer.CodedError{
+			Code: writer.CodeUpdateModeRequired,
+			Msg:  "updateMode is not set",
+			Fix: "set updateMode to \"replace\" if records carry whole documents (the MongoDB source's do), " +
+				"which deletes the fields a record does not carry, or to \"merge\" if they carry only changed " +
+				"fields, which keeps the others",
+		}
+	}
+
 	var err error
 	opts := withMajorityWriteConcern(d.config.GetClientOptions()).SetRegistry(newBSONCodecRegistry())
 

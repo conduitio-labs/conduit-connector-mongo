@@ -15,10 +15,12 @@
 package writer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
@@ -50,6 +52,10 @@ const (
 	CodeKeyMissing = "mongo.destination.key_missing"
 	// CodeEmptyPayload: a create or update has no document to write.
 	CodeEmptyPayload = "mongo.destination.empty_payload"
+	// CodeUpdateModeRequired: updateMode is not set.
+	CodeUpdateModeRequired = "mongo.destination.update_mode_required"
+	// CodeNumberNotRepresentable: a number in a record cannot be stored exactly.
+	CodeNumberNotRepresentable = "mongo.destination.number_not_representable"
 	// CodeDuplicateKey: a unique index other than _id rejected the document.
 	CodeDuplicateKey = "mongo.destination.duplicate_key"
 )
@@ -275,7 +281,7 @@ func keyFilter(record opencdc.Record, doc opencdc.StructuredData) (opencdc.Struc
 	filter := make(opencdc.StructuredData)
 
 	if record.Key != nil {
-		if err := json.Unmarshal(record.Key.Bytes(), &filter); err != nil {
+		if err := decodeJSON(record.Key.Bytes(), &filter); err != nil {
 			return nil, fmt.Errorf("unmarshal keys: %w", err)
 		}
 	}
@@ -295,7 +301,7 @@ func decodeDocument(data opencdc.Data) (opencdc.StructuredData, error) {
 	}
 
 	doc := make(opencdc.StructuredData)
-	if err := json.Unmarshal(data.Bytes(), &doc); err != nil {
+	if err := decodeJSON(data.Bytes(), &doc); err != nil {
 		return nil, fmt.Errorf("unmarshal payload: %w", err)
 	}
 	if doc == nil { // the JSON null
@@ -333,4 +339,79 @@ func wrapWriteError(what string, err error) error {
 	}
 
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+// decodeJSON decodes a JSON object keeping integers exact. json.Unmarshal turns
+// every number into a float64, so 9007199254740993 was stored as 9007199254740992
+// (invariant 6). An integer literal is stored as an int64, anything else as a
+// double. An integer literal beyond int64 cannot be stored exactly as either.
+//
+// guard: destination-int64-exact tests=TestWriter_Int64IsStoredExactly
+func decodeJSON(data []byte, into *opencdc.StructuredData) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+
+	var raw map[string]any
+	if err := dec.Decode(&raw); err != nil {
+		return fmt.Errorf("decode json: %w", err)
+	}
+
+	converted, err := convertNumbers(raw)
+	if err != nil {
+		return err
+	}
+
+	m, _ := converted.(map[string]any)
+	*into = m
+
+	return nil
+}
+
+func convertNumbers(v any) (any, error) {
+	switch x := v.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i, nil
+		}
+		if !strings.ContainsAny(x.String(), ".eE") {
+			return nil, &CodedError{
+				Code: CodeNumberNotRepresentable,
+				Msg:  fmt.Sprintf("the integer %s does not fit an int64 and cannot be stored exactly", x),
+				Fix:  "send the value as a string, or keep it within the int64 range",
+			}
+		}
+		f, err := x.Float64()
+		if err != nil {
+			return nil, &CodedError{
+				Code: CodeNumberNotRepresentable, Msg: fmt.Sprintf("the number %s is out of range", x),
+				Fix: "keep the value within the double range", Err: err,
+			}
+		}
+
+		return f, nil
+
+	case map[string]any:
+		for k, e := range x {
+			c, err := convertNumbers(e)
+			if err != nil {
+				return nil, err
+			}
+			x[k] = c
+		}
+
+		return x, nil
+
+	case []any:
+		for i, e := range x {
+			c, err := convertNumbers(e)
+			if err != nil {
+				return nil, err
+			}
+			x[i] = c
+		}
+
+		return x, nil
+	}
+
+	return v, nil
 }
