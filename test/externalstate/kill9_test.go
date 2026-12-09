@@ -281,8 +281,16 @@ func TestSource_Kill9_ResumesWithoutLoss(t *testing.T) {
 			kill, modeOf(lines[len(lines)-1].Position), len(lines), len(acked))
 	}
 
+	drainAndCheck(t, coll.Name(), pos, seen, want)
+}
+
+// drainAndCheck runs a last child that reads what is left, stops it once
+// everything is in, and fails if any document was never delivered.
+func drainAndCheck(t *testing.T, coll string, pos opencdc.Position, seen map[string]int, want int) {
+	t.Helper()
+
 	// a last child drains what is left; the parent stops it once everything is in
-	cmd, out := startChild(t, coll.Name(), pos)
+	cmd, out := startChild(t, coll, pos)
 	deadline := time.Now().Add(90 * time.Second)
 	final := map[string]bool{}
 	for time.Now().Before(deadline) {
