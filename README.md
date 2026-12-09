@@ -40,7 +40,31 @@ available record when `Read` is called, the connector returns
 `sdk.ErrBackoffRetry` error.
 
 The connector stores a `resumeToken` of every Change Stream event in a position,
-so the CDC process is resumble.
+so the CDC process is resumable. It never acknowledges anything to MongoDB: the
+position is the only state, and Conduit persists it after the destination has
+acknowledged the record, so a restart delivers every change at least once.
+
+Events and what the record holds:
+
+| event | record |
+| --- | --- |
+| `insert` | `create`, `After` is the new document |
+| `update` | `update`, `After` is the document **as it is when the lookup runs** (`updateLookup`), which can be later than the event. `Before` is always empty. |
+| `update`, document already deleted | `update` with an empty `After` and the metadata `mongo.fullDocumentLookup=missing`. A `delete` for the same key follows. |
+| `replace` (`replaceOne`, `findOneAndReplace`) | `update`, `After` is the new document. |
+| `delete` | `delete`, the key only. |
+| `drop`, `rename`, `dropDatabase`, `invalidate` | the source stops with `mongo.stream.invalidated` after delivering everything before the event. |
+
+Changes to one document arrive in the order they were made.
+
+### Error codes
+
+| code | meaning | what to do |
+| --- | --- | --- |
+| `mongo.stream.invalidated` | The collection was dropped or renamed, or its database was dropped. Everything before the event was delivered. | Recreate the collection and reset the pipeline position to start from a new snapshot. Records already delivered are delivered again. |
+| `mongo.stream.closed` | The server closed the change stream cursor and no event says why. | Restart the pipeline. If it repeats, reset the position. |
+| `mongo.resume.history_lost` | The position's resume token is older than the oplog, so changes since the last delivered record are gone. | Reset the position to start from a new snapshot, and size the oplog (`replSetResizeOplog`) for the longest outage you accept. |
+| `mongo.resume.token_invalid` | The server rejected the resume token (the collection was recreated, or the position belongs to another deployment). | Reset the position to start from a new snapshot. |
 
 > **Warning**
 >
