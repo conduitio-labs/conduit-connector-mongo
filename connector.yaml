@@ -56,6 +56,17 @@ specification:
 
     Changes to one document arrive in the order they were made.
 
+    ### Position format
+
+    The position of a snapshot holds its cursor as typed BSON values (`version: 2`),
+    so a date, a Decimal128, an int64, an ObjectID and a string that looks like one
+    resume as the type they had. Positions written by earlier versions (no
+    `version`) hold the cursor as plain JSON; on resume the source asks the
+    collection which type the cursor had, and stops with `mongo.position.ambiguous`
+    when it cannot tell. Rolling back to an earlier version restarts a snapshot
+    that was in progress from its beginning (documents are delivered again, none are
+    skipped).
+
     ### Error codes
 
     | code | meaning | what to do |
@@ -64,6 +75,8 @@ specification:
     | `mongo.stream.closed` | The server closed the change stream cursor and no event says why. | Restart the pipeline. If it repeats, reset the position. |
     | `mongo.resume.history_lost` | The position's resume token is older than the oplog, so changes since the last delivered record are gone. | Reset the position to start from a new snapshot, and size the oplog (`replSetResizeOplog`) for the longest outage you accept. |
     | `mongo.snapshot.ordering_field_unusable` | Some documents have no value in `orderingField`, a null, or a value of another type than the largest one, so the snapshot would skip them. Checked once, when a snapshot starts. | Use a field every document has with one type (the default `_id`), or add the value. |
+    | `mongo.record.number_not_representable` | A document holds an int64 beyond 2^53. Conduit sends structured data as a protobuf `Struct`, whose numbers are doubles, so it would arrive as a different number. | Keep the value below 2^53 or store it as a string, or set `acceptInt64RoundedToDouble` to accept the rounding. |
+    | `mongo.position.ambiguous` | The position was written by a version that kept the snapshot cursor as plain JSON, which lost its BSON type, and the collection cannot tell which type it had (the document was deleted, or the number was rounded). | Reset the pipeline position to start from a new snapshot. |
     | `mongo.resume.token_invalid` | The server rejected the resume token (the collection was recreated, or the position belongs to another deployment). | Reset the position to start from a new snapshot. |
 
     > **Warning**
@@ -121,6 +134,16 @@ specification:
         validations:
           - type: required
             value: ""
+      - name: acceptInt64RoundedToDouble
+        description: |-
+          AcceptInt64RoundedToDouble lets documents that hold an int64 beyond 2^53
+          through. Conduit sends structured data as a protobuf Struct, whose numbers
+          are doubles, so such a value arrives rounded (9007199254740993 becomes
+          9007199254740992). Without this setting the source stops with
+          `mongo.record.number_not_representable` on the first such document.
+        type: bool
+        default: "false"
+        validations: []
       - name: auth.awsSessionToken
         description: AWSSessionToken is an AWS session token.
         type: string

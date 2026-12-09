@@ -18,17 +18,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 const (
+	// decimal128NaNHigh is the high word of a Decimal128 NaN.
+	decimal128NaNHigh = 0x7c00000000000000
 	// typeNumber is the $type alias of every numeric BSON type.
 	typeNumber = "number"
 	// opGreater is the $gt query operator.
@@ -48,7 +52,7 @@ type snapshot struct {
 	// orderingFieldMaxValue is a max value of an ordering field
 	// at the start of the snapshot. The snapshot iterator will only
 	// grab fields with ordering field value less than or equal to this value.
-	orderingFieldMaxValue any
+	orderingFieldMaxValue *bson.RawValue
 	// resumeToken is needed for resuming the connector (particularly the CDC iterator)
 	// after a pause that occurs just after the snapshot is completed.
 	// That's why this value is stored in a snapshot position.
@@ -56,6 +60,8 @@ type snapshot struct {
 	// polling defines if the snapshot is used to detect insertions
 	// by polling for new documents in case CDC is not possible.
 	polling bool
+	// acceptRounded lets int64 values beyond 2^53 through; see [checkNumbers].
+	acceptRounded bool
 }
 
 // snapshotParams is an incoming params for the [newSnapshot] function.
@@ -65,22 +71,25 @@ type snapshotParams struct {
 	batchSize     int
 	position      *position
 	resumeToken   bson.Raw
+	// acceptRounded lets int64 values beyond 2^53 through; see [checkNumbers].
+	acceptRounded bool
 }
 
 // newSnapshot creates a new instance of the [snapshot] iterator.
 func newSnapshot(ctx context.Context, params snapshotParams) (*snapshot, error) {
-	var orderingFieldMaxValue any
+	var orderingFieldMaxValue *bson.RawValue
 
 	switch pos := params.position; {
-	case pos != nil && params.position.MaxElement != nil:
-		orderingFieldMaxValue = params.position.MaxElement
+	case pos != nil && pos.Cursor != nil && pos.Cursor.Max != nil:
+		raw := pos.Cursor.Max.raw()
+		orderingFieldMaxValue = &raw
 
 	default:
-		var err error
-		orderingFieldMaxValue, err = getMaxFieldValue(ctx, params.collection, params.orderingField)
+		maxValue, err := getMaxFieldValue(ctx, params.collection, params.orderingField)
 		if err != nil && !errors.Is(err, errNoDocuments) {
 			return nil, fmt.Errorf("get ordering field max value: %w", err)
 		}
+		orderingFieldMaxValue = maxValue
 
 		if err == nil {
 			if err := checkOrderingField(ctx, params.collection, params.orderingField); err != nil {
@@ -96,6 +105,7 @@ func newSnapshot(ctx context.Context, params snapshotParams) (*snapshot, error) 
 		position:              params.position,
 		orderingFieldMaxValue: orderingFieldMaxValue,
 		resumeToken:           params.resumeToken,
+		acceptRounded:         params.acceptRounded,
 	}, nil
 }
 
@@ -108,9 +118,9 @@ func newPollingSnapshot(ctx context.Context, params snapshotParams) (*snapshot, 
 			return nil, fmt.Errorf("get ordering field max value: %w", err)
 		}
 
-		pos = &position{
-			Mode:    modeCDC,
-			Element: orderingFieldMaxValue,
+		pos = &position{Mode: modeCDC, Cursor: &cursorPosition{}}
+		if orderingFieldMaxValue != nil {
+			pos.Cursor.Element = newTyped(*orderingFieldMaxValue)
 		}
 	}
 
@@ -120,6 +130,7 @@ func newPollingSnapshot(ctx context.Context, params snapshotParams) (*snapshot, 
 		batchSize:     params.batchSize,
 		position:      pos,
 		polling:       true,
+		acceptRounded: params.acceptRounded,
 	}, nil
 }
 
@@ -143,14 +154,17 @@ func (s *snapshot) next(_ context.Context) (opencdc.Record, error) {
 		return opencdc.Record{}, fmt.Errorf("decode element: %w", err)
 	}
 
-	// guard: snapshot-null-ordering-value tests=TestSnapshot_OrderingFieldUnusable
-	// A document with no value to page on makes the next page start where this
-	// one did: the same documents are read again, for ever.
-	if element[s.orderingField] == nil {
-		return opencdc.Record{}, newCodedError(CodeSnapshotOrderingField,
-			fmt.Sprintf("a document has no value in orderingField %q, so the snapshot cannot continue after it",
-				s.orderingField),
-			"set orderingField to a field present in every document, for example _id, or add the value", nil)
+	value, err := s.validate(element)
+	if err != nil {
+		return opencdc.Record{}, err
+	}
+
+	cur := &cursorPosition{Element: newTyped(value)}
+	if id, err := s.cursor.Current.LookupErr(idFieldName); err == nil {
+		cur.ElementID = newTyped(id)
+	}
+	if s.orderingFieldMaxValue != nil {
+		cur.Max = newTyped(*s.orderingFieldMaxValue)
 	}
 
 	// if the snapshot is polling new items,
@@ -163,9 +177,7 @@ func (s *snapshot) next(_ context.Context) (opencdc.Record, error) {
 	// try to create and marshal the record position
 	position := &position{
 		Mode:        mode,
-		Element:     element[s.orderingField],
-		ElementID:   element[idFieldName],
-		MaxElement:  s.orderingFieldMaxValue,
+		Cursor:      cur,
 		ResumeToken: s.resumeToken,
 	}
 
@@ -196,6 +208,34 @@ func (s *snapshot) next(_ context.Context) (opencdc.Record, error) {
 		opencdc.StructuredData{idFieldName: element[idFieldName]},
 		opencdc.StructuredData(element),
 	), nil
+}
+
+// validate checks the document the cursor is on and returns its ordering value.
+func (s *snapshot) validate(element map[string]any) (bson.RawValue, error) {
+	// guard: snapshot-null-ordering-value tests=TestSnapshot_OrderingFieldUnusable
+	// A document with no value to page on makes the next page start where this
+	// one did: the same documents are read again, for ever.
+	value, err := s.cursor.Current.LookupErr(strings.Split(s.orderingField, ".")...)
+	if err != nil || value.Type == bson.TypeNull {
+		return bson.RawValue{}, newCodedError(CodeSnapshotOrderingField,
+			fmt.Sprintf("a document has no value in orderingField %q, so the snapshot cannot continue after it",
+				s.orderingField),
+			"set orderingField to a field present in every document, for example _id, or add the value", nil)
+	}
+
+	// guard: snapshot-nan tests=TestSnapshot_OrderingFieldUnusable
+	if isNaN(value) {
+		return bson.RawValue{}, nanError(s.orderingField)
+	}
+
+	// guard: record-number-exact tests=TestSnapshot_Int64BeyondDoubleRange
+	if !s.acceptRounded {
+		if err := checkNumbers(element); err != nil {
+			return bson.RawValue{}, err
+		}
+	}
+
+	return value, nil
 }
 
 // stop stops the iterator.
@@ -243,12 +283,12 @@ func (s *snapshot) batchFilter() bson.M {
 	// if the snapshot ordering field max value is not nil,
 	// we'll ask for documents that are less or equal to that value
 	if s.orderingFieldMaxValue != nil {
-		conditions = append(conditions, bson.M{s.orderingField: bson.M{"$lte": s.orderingFieldMaxValue}})
+		conditions = append(conditions, bson.M{s.orderingField: bson.M{"$lte": *s.orderingFieldMaxValue}})
 	}
 
 	// if the snapshot position is not nil and its element is not empty,
 	// we'll do cursor-based pagination and ask for documents that follow the element
-	if s.position != nil && s.position.Element != nil {
+	if s.position != nil && s.position.Cursor != nil && s.position.Cursor.Element != nil {
 		conditions = append(conditions, s.after())
 	}
 
@@ -266,25 +306,24 @@ func (s *snapshot) batchFilter() bson.M {
 
 // after returns the condition for the documents that follow the position.
 func (s *snapshot) after() bson.M {
-	element := s.position.Element
+	element := s.position.Cursor.Element.raw()
 
 	switch {
 	case s.orderingField == idFieldName:
 		return bson.M{idFieldName: bson.M{opGreater: element}}
 
-	case s.position.ElementID != nil:
+	case s.position.Cursor.ElementID != nil:
 		return bson.M{"$or": bson.A{
 			bson.M{s.orderingField: bson.M{opGreater: element}},
 			bson.M{"$and": bson.A{
 				bson.M{s.orderingField: element},
-				bson.M{idFieldName: bson.M{opGreater: s.position.ElementID}},
+				bson.M{idFieldName: bson.M{opGreater: s.position.Cursor.ElementID.raw()}},
 			}},
 		}}
 
 	default:
-		// A position written before ElementID existed. Re-reading the documents
-		// that share the last value delivers some twice (at-least-once); the
-		// old condition skipped them.
+		// A cursor with no _id to break ties (a polling position). Re-reading the
+		// documents that share the last value delivers some twice (at-least-once).
 		return bson.M{s.orderingField: bson.M{"$gte": element}}
 	}
 }
@@ -292,6 +331,7 @@ func (s *snapshot) after() bson.M {
 // typeAlias returns the $type alias of the BSON types an orderingField may hold.
 // All numeric types share one comparison bracket, so they share one alias.
 func typeAlias(value bson.RawValue) (string, bool) {
+	//nolint:exhaustive // every type not listed is refused
 	switch value.Type {
 	case bson.TypeDouble, bson.TypeInt32, bson.TypeInt64, bson.TypeDecimal128:
 		return typeNumber, true
@@ -303,10 +343,6 @@ func typeAlias(value bson.RawValue) (string, bool) {
 		return "date", true
 	case bson.TypeTimestamp:
 		return "timestamp", true
-	case bson.TypeBoolean:
-		return "bool", true
-	case bson.TypeBinary:
-		return "binData", true
 	default:
 		return "", false
 	}
@@ -341,6 +377,17 @@ func checkOrderingField(ctx context.Context, collection *mongo.Collection, field
 				"for example _id", nil)
 	}
 
+	// guard: snapshot-nan tests=TestSnapshot_OrderingFieldUnusable
+	for _, nan := range []any{math.NaN(), primitive.NewDecimal128(decimal128NaNHigh, 0)} {
+		c, err := collection.CountDocuments(ctx, bson.M{field: nan}, options.Count().SetLimit(1))
+		if err != nil {
+			return fmt.Errorf("count NaN values of %q: %w", field, err)
+		}
+		if c > 0 {
+			return nanError(field)
+		}
+	}
+
 	n, err := collection.CountDocuments(ctx, bson.M{field: bson.M{"$not": bson.M{"$type": alias}}})
 	if err != nil {
 		return fmt.Errorf("count documents without a usable %q: %w", field, err)
@@ -351,6 +398,12 @@ func checkOrderingField(ctx context.Context, collection *mongo.Collection, field
 	}
 
 	return nil
+}
+
+func nanError(field string) error {
+	return newCodedError(CodeSnapshotOrderingField,
+		fmt.Sprintf("orderingField %q holds NaN, which sorts below every number and cannot be paged over", field),
+		"set orderingField to a field without NaN, for example _id", nil)
 }
 
 func orderingFieldError(field string, n int64, alias string) error {
@@ -366,8 +419,9 @@ func orderingFieldError(field string, n int64, alias string) error {
 			"or add the value to those documents", nil)
 }
 
-// getMaxFieldValue returns the maximum field value that can be found in a MongoDB collection.
-func getMaxFieldValue(ctx context.Context, collection *mongo.Collection, fieldName string) (any, error) {
+// getMaxFieldValue returns the maximum field value that can be found in a MongoDB
+// collection, with its BSON type.
+func getMaxFieldValue(ctx context.Context, collection *mongo.Collection, fieldName string) (*bson.RawValue, error) {
 	documentCount, err := collection.CountDocuments(ctx, bson.M{})
 	if err != nil {
 		return nil, fmt.Errorf("count collection documents: %w", err)
@@ -386,6 +440,7 @@ func getMaxFieldValue(ctx context.Context, collection *mongo.Collection, fieldNa
 	if err != nil {
 		return nil, fmt.Errorf("execute find: %w", err)
 	}
+	defer cursor.Close(ctx)
 
 	if !cursor.TryNext(ctx) {
 		if cursor.Err() != nil {
@@ -395,10 +450,12 @@ func getMaxFieldValue(ctx context.Context, collection *mongo.Collection, fieldNa
 		return nil, errMaxFieldValueNotFound
 	}
 
-	var element map[string]any
-	if err := cursor.Decode(&element); err != nil {
-		return nil, fmt.Errorf("decode cursor element: %w", err)
+	value, err := cursor.Current.LookupErr(strings.Split(fieldName, ".")...)
+	if err != nil || value.Type == bson.TypeNull {
+		return nil, nil //nolint:nilnil // no value: checkOrderingField reports it
 	}
 
-	return element[fieldName], nil
+	typed := newTyped(value).raw()
+
+	return &typed, nil
 }

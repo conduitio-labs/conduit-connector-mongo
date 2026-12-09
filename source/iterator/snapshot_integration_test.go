@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/conduitio-labs/conduit-connector-mongo/codec"
 	"github.com/conduitio/conduit-commons/opencdc"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -70,6 +72,15 @@ func readSnapshot(
 ) ([]opencdc.Record, error) {
 	t.Helper()
 
+	return readSnapshotOpts(t, coll, field, batch, pos, limit, false)
+}
+
+func readSnapshotOpts(
+	t *testing.T, coll *mongo.Collection, field string, batch int, pos opencdc.Position, limit int,
+	acceptRounded bool,
+) ([]opencdc.Record, error) {
+	t.Helper()
+
 	var position *position
 	if pos != nil {
 		var err error
@@ -79,7 +90,7 @@ func readSnapshot(
 	}
 
 	it, err := newSnapshot(t.Context(), snapshotParams{
-		collection: coll, orderingField: field, batchSize: batch, position: position,
+		collection: coll, orderingField: field, batchSize: batch, position: position, acceptRounded: acceptRounded,
 	})
 	if err != nil {
 		return nil, err
@@ -197,7 +208,7 @@ func TestSnapshot_PositionWithoutElementID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old.ElementID = nil
+	old.Cursor.ElementID = nil
 	oldPos, err := old.marshalSDKPosition()
 	if err != nil {
 		t.Fatal(err)
@@ -298,5 +309,264 @@ func TestSnapshot_DefaultOrderingIsUnchanged(t *testing.T) {
 	}
 	if len(ids(recs)) != total || len(recs) != total {
 		t.Fatalf("want %d documents once each, got %d records", total, len(recs))
+	}
+}
+
+// rawDocs inserts documents as raw BSON, so the test client's registry (which
+// turns a string that looks like an ObjectID into one) cannot change their types.
+func rawDocs(t *testing.T, coll *mongo.Collection, docs []bson.D) {
+	t.Helper()
+
+	var in []any
+	for _, d := range docs {
+		b, err := bson.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in = append(in, bson.Raw(b))
+	}
+	if _, err := coll.InsertMany(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resumeAll reads 15 documents, resumes from the last position, and checks that all
+// 40 documents arrive, each once: the cursor must come back as it was written.
+func resumeAll(t *testing.T, coll *mongo.Collection, field string, acceptRounded bool) {
+	t.Helper()
+
+	for _, batch := range []int{7, 100} {
+		first, err := readSnapshotOpts(t, coll, field, batch, nil, 15, acceptRounded)
+		if err != nil || len(first) != 15 {
+			t.Fatalf("batch %d, fresh: %d records, %v", batch, len(first), err)
+		}
+		rest, err := readSnapshotOpts(t, coll, field, batch, first[len(first)-1].Position, 0, acceptRounded)
+		if err != nil {
+			t.Fatalf("batch %d, resume: %v", batch, err)
+		}
+		all := append(append([]opencdc.Record{}, first...), rest...)
+		if seen := ids(all); len(seen) != 40 || len(all) != 40 {
+			t.Fatalf("batch %d: want 40 distinct documents once each, got %d distinct in %d records",
+				batch, len(seen), len(all))
+		}
+	}
+}
+
+// The cursor of a snapshot keeps its BSON type through a position. As plain JSON a
+// date became a string, a Decimal128 an object, a real hex string an ObjectID and
+// an int64 a double: after a resume the filter compared across types and skipped
+// documents (10 of 40 for dates, 0 of 40 for a hex string _id on a fresh start).
+func TestSnapshot_CursorTypesSurviveAPosition(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	cases := map[string]func(i int) bson.D{
+		"date": func(i int) bson.D {
+			return bson.D{{Key: "k", Value: primitive.NewDateTimeFromTime(base.Add(time.Duration(i) * time.Minute))}}
+		},
+		"decimal128": func(i int) bson.D {
+			d, _ := primitive.ParseDecimal128(fmt.Sprintf("%d.50", i))
+
+			return bson.D{{Key: "k", Value: d}}
+		},
+		"timestamp": func(i int) bson.D {
+			return bson.D{{Key: "k", Value: primitive.Timestamp{T: uint32(1000 + i), I: 1}}} //nolint:gosec // i is below 40
+		},
+		"string": func(i int) bson.D { return bson.D{{Key: "k", Value: fmt.Sprintf("s%03d", i)}} },
+		"double": func(i int) bson.D { return bson.D{{Key: "k", Value: float64(i) + 0.25}} },
+		"int32":  func(i int) bson.D { return bson.D{{Key: "k", Value: int32(i)}} }, //nolint:gosec // i is below 40
+		"int64":  func(i int) bson.D { return bson.D{{Key: "k", Value: int64(i)}} },
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			coll := snapshotCollection(t)
+			var docs []bson.D
+			for i := range 40 {
+				docs = append(docs, mk(i))
+			}
+			rawDocs(t, coll, docs)
+			resumeAll(t, coll, "k", false)
+		})
+	}
+
+	t.Run("a real 24-hex string _id", func(t *testing.T) {
+		t.Parallel()
+
+		coll := snapshotCollection(t)
+		var docs []bson.D
+		for i := range 40 {
+			docs = append(docs, bson.D{{Key: "_id", Value: fmt.Sprintf("%024x", 0xabc000+i)}})
+		}
+		rawDocs(t, coll, docs)
+		resumeAll(t, coll, "_id", false)
+	})
+}
+
+// An int64 beyond 2^53 is rounded to a double on its way to the engine, so the
+// source refuses it unless told to accept the rounding. The cursor itself stays
+// exact either way.
+func TestSnapshot_Int64BeyondDoubleRange(t *testing.T) {
+	t.Parallel()
+
+	setup := func(t *testing.T) *mongo.Collection {
+		t.Helper()
+
+		coll := snapshotCollection(t)
+		var docs []bson.D
+		for i := range 40 {
+			docs = append(docs, bson.D{{Key: "k", Value: int64(1<<53) + int64(i) + 1}})
+		}
+		rawDocs(t, coll, docs)
+
+		return coll
+	}
+
+	t.Run("refused by default", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readSnapshot(t, setup(t), "k", 7, nil, 0)
+
+		var coded *CodedError
+		if !errors.As(err, &coded) || coded.Code != CodeNumberNotRepresentable {
+			t.Fatalf("want code %q, got %v", CodeNumberNotRepresentable, err)
+		}
+	})
+
+	t.Run("accepted: the cursor is exact", func(t *testing.T) {
+		t.Parallel()
+
+		resumeAll(t, setup(t), "k", true)
+	})
+}
+
+// NaN sorts below every number and cannot be paged over.
+func TestSnapshot_NaNIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, nan := range map[string]any{
+		"double":     math.NaN(),
+		"decimal128": primitive.NewDecimal128(decimal128NaNHigh, 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			coll := snapshotCollection(t)
+			rawDocs(t, coll, []bson.D{{{Key: "k", Value: 1.5}}, {{Key: "k", Value: nan}}, {{Key: "k", Value: 3.5}}})
+
+			_, err := readSnapshot(t, coll, "k", 10, nil, 0)
+
+			var coded *CodedError
+			if !errors.As(err, &coded) || coded.Code != CodeSnapshotOrderingField {
+				t.Fatalf("want code %q, got %v", CodeSnapshotOrderingField, err)
+			}
+		})
+	}
+}
+
+// A version 1 position holds its cursor as plain JSON. It is read back as the type
+// the collection proves it had, or refused.
+func TestPosition_V1Upgrade(t *testing.T) {
+	t.Parallel()
+
+	oid, oid2 := primitive.NewObjectID(), primitive.NewObjectID()
+	hexStr := fmt.Sprintf("%024x", 0xdead00)
+
+	tests := []struct {
+		name    string
+		docs    []bson.D
+		field   string
+		v1      string // the v1 position JSON
+		want    int    // records delivered after the position, -1: refused
+		wantErr string
+	}{
+		{
+			name:  "ObjectID _id",
+			docs:  []bson.D{{{Key: "_id", Value: oid}}, {{Key: "_id", Value: oid2}}},
+			field: "_id",
+			v1:    fmt.Sprintf(`{"mode":"snapshot","element":%q,"maxElement":%q}`, oid.Hex(), oid2.Hex()),
+			want:  1,
+		},
+		{
+			name: "string _id that looks like an ObjectID",
+			docs: []bson.D{
+				{{Key: "_id", Value: hexStr}}, {{Key: "_id", Value: hexStr + "1"}}, {{Key: "_id", Value: hexStr + "2"}},
+			},
+			field: "_id",
+			v1:    fmt.Sprintf(`{"mode":"snapshot","element":%q,"maxElement":%q}`, hexStr, hexStr+"2"),
+			want:  2,
+		},
+		{
+			name: "date",
+			docs: []bson.D{
+				{{Key: "k", Value: primitive.NewDateTimeFromTime(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))}},
+				{{Key: "k", Value: primitive.NewDateTimeFromTime(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))}},
+			},
+			field: "k",
+			v1:    `{"mode":"snapshot","element":"2024-01-01T00:00:00Z","maxElement":"2024-01-02T00:00:00Z"}`,
+			want:  2, // no _id to break ties in a v1 cursor: the document it stopped on is read again
+		},
+		{
+			name:    "the document the cursor names is gone",
+			docs:    []bson.D{{{Key: "_id", Value: "present"}}},
+			field:   "_id",
+			v1:      `{"mode":"snapshot","element":"deleted","maxElement":"present"}`,
+			want:    -1,
+			wantErr: CodePositionAmbiguous,
+		},
+		{
+			name:    "a number rounded by the old version",
+			docs:    []bson.D{{{Key: "k", Value: int64(1<<53) + 1}}},
+			field:   "k",
+			v1:      `{"mode":"snapshot","element":9007199254740992,"maxElement":9007199254740992}`,
+			want:    -1,
+			wantErr: CodePositionAmbiguous,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			coll := snapshotCollection(t)
+			rawDocs(t, coll, tt.docs)
+
+			pos, err := parsePosition(opencdc.Position(tt.v1))
+			if err == nil {
+				err = upgradePosition(t.Context(), coll, tt.field, pos)
+			}
+			if tt.wantErr != "" {
+				var coded *CodedError
+				if !errors.As(err, &coded) || coded.Code != tt.wantErr {
+					t.Fatalf("want code %q, got %v", tt.wantErr, err)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pos.Version != positionVersion || pos.LegacyElement != nil {
+				t.Fatalf("the position was not upgraded: %+v", pos)
+			}
+
+			// what the upgraded position writes is read back as itself
+			out, err := pos.marshalSDKPosition()
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := parsePosition(out)
+			if err != nil || again.Version != positionVersion || again.Cursor == nil || again.Cursor.Element == nil {
+				t.Fatalf("v2 round trip: %+v %v", again, err)
+			}
+
+			recs, err := readSnapshot(t, coll, tt.field, 10, out, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recs) != tt.want {
+				t.Fatalf("want %d records after the position, got %d", tt.want, len(recs))
+			}
+		})
 	}
 }

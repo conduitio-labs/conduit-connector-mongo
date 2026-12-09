@@ -40,23 +40,45 @@ type position struct {
 	// that allows resuming a Change Stream.
 	// This value is used if the mode is CDC.
 	ResumeToken bson.Raw `json:"resumeToken,omitempty"`
-	// Element is a value of the last processed element by the snapshot capture.
-	// This value is used if the mode is snapshot.
-	Element any `json:"element,omitempty"`
-	// ElementID is the _id of the last processed element. With an ordering
-	// field that is not unique it breaks ties, so a batch boundary inside a run
-	// of equal values neither skips nor repeats documents. Positions written
-	// before it existed have none; see [snapshot.loadBatch].
-	ElementID any `json:"elementId,omitempty"`
-	// MaxElement is a max value of an ordering field
-	// at the start of a snapshot.
-	// This value is used if the mode is snapshot.
-	MaxElement any `json:"maxElement,omitempty"`
+	// Version is the position format. Version 2 holds the snapshot cursor as typed
+	// BSON values. A position without it is version 1, whose cursor was plain JSON;
+	// see [upgradePosition].
+	Version int `json:"version,omitempty"`
+	// Cursor is where a snapshot stopped. This value is used if the mode is snapshot
+	// (or polling).
+	Cursor *cursorPosition `json:"cursor,omitempty"`
+
+	// Version 1 fields. They are read, never written.
+
+	// LegacyElement is the version 1 value of the last processed element.
+	LegacyElement any `json:"element,omitempty"`
+	// LegacyElementID is the version 1 _id of the last processed element.
+	LegacyElementID any `json:"elementId,omitempty"`
+	// LegacyMaxElement is the version 1 maximum of the ordering field at the start.
+	LegacyMaxElement any `json:"maxElement,omitempty"`
+}
+
+// positionVersion is the position format this version writes.
+const positionVersion = 2
+
+// cursorPosition is where a snapshot stopped, as typed values.
+type cursorPosition struct {
+	// Element is the ordering field value of the last processed element.
+	Element *typedValue `json:"element,omitempty"`
+	// ElementID is the _id of the last processed element. With an ordering field
+	// that is not unique it breaks ties, so a batch boundary inside a run of
+	// equal values neither skips nor repeats documents.
+	ElementID *typedValue `json:"elementId,omitempty"`
+	// Max is the maximum of the ordering field at the start of the snapshot.
+	Max *typedValue `json:"max,omitempty"`
 }
 
 // marshalSDKPosition marshals the underlying [position] into a [opencdc.Position] as JSON bytes.
 func (p *position) marshalSDKPosition() (opencdc.Position, error) {
-	bytes, err := json.Marshal(p)
+	out := *p
+	out.Version = positionVersion
+
+	bytes, err := json.Marshal(&out)
 	if err != nil {
 		return nil, fmt.Errorf("marshal position: %w", err)
 	}

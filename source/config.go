@@ -38,6 +38,12 @@ type Config struct {
 	// source stops with `mongo.snapshot.ordering_field_unusable`. It does not
 	// have to be unique: ties are broken by `_id`.
 	OrderingField string `json:"orderingField" default:"_id"`
+	// AcceptInt64RoundedToDouble lets documents that hold an int64 beyond 2^53
+	// through. Conduit sends structured data as a protobuf Struct, whose numbers
+	// are doubles, so such a value arrives rounded (9007199254740993 becomes
+	// 9007199254740992). Without this setting the source stops with
+	// `mongo.record.number_not_representable` on the first such document.
+	AcceptInt64RoundedToDouble bool `json:"acceptInt64RoundedToDouble" default:"false"`
 }
 
 func (c *Config) Validate(ctx context.Context) error {

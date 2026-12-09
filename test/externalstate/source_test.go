@@ -254,3 +254,22 @@ func TestExternalState_OplogRolledPastToken(t *testing.T) {
 	}
 	t.Fatal("the oplog did not roll past the token within 3 minutes")
 }
+
+// An int64 beyond 2^53 is rounded to a double on its way to the engine
+// (Conduit sends structured data as a protobuf Struct). The source refuses the
+// document with a code instead of delivering a different number.
+func TestExternalState_Int64BeyondDoubleRange(t *testing.T) {
+	t.Parallel()
+
+	client := connect(t)
+	coll := newCollection(t, client)
+	it, err := openStream(t, coll, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustInsert(t, coll, bson.M{"n": int64(1<<53) + 1})
+
+	_, err = readAll(t, it, time.Second)
+	wantCode(t, err, iterator.CodeNumberNotRepresentable)
+}

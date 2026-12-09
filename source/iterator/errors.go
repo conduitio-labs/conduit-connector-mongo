@@ -32,6 +32,10 @@ const (
 	// CodeSnapshotOrderingField: documents the snapshot cannot reach with the
 	// configured orderingField.
 	CodeSnapshotOrderingField = "mongo.snapshot.ordering_field_unusable"
+	// CodePositionAmbiguous: a version 1 position whose cursor cannot be read back.
+	CodePositionAmbiguous = "mongo.position.ambiguous"
+	// CodeNumberNotRepresentable: an int64 beyond 2^53, which would be rounded.
+	CodeNumberNotRepresentable = "mongo.record.number_not_representable"
 	// CodeResumeHistoryLost: the resume token is older than the oplog.
 	CodeResumeHistoryLost = "mongo.resume.history_lost"
 	// CodeResumeTokenInvalid: the server rejected the resume token.

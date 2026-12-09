@@ -85,7 +85,7 @@ func TestChangeStreamEvent_ToRecord(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			rec, err := tt.event.toRecord()
+			rec, err := tt.event.toRecord(false)
 			if tt.wantCode != "" {
 				var coded *CodedError
 				if !errors.As(err, &coded) || coded.Code != tt.wantCode {

@@ -67,13 +67,13 @@ func TestResumeTokenGuard_RejectsTokenlessCDCResume(t *testing.T) {
 			// Stream is what will run, and there is no token to resume at.
 			name:     "cdc in use, position without token: refuse",
 			cdcInUse: true,
-			position: &position{Mode: modeCDC, Element: "x"},
+			position: &position{Mode: modeCDC, Cursor: &cursorPosition{}},
 			wantErr:  true,
 		},
 		{
 			name:     "cdc in use, snapshot-mode position without token: refuse",
 			cdcInUse: true,
-			position: &position{Mode: modeSnapshot, Element: "x", MaxElement: "z"},
+			position: &position{Mode: modeSnapshot, Cursor: &cursorPosition{}},
 			wantErr:  true,
 		},
 		{
@@ -98,7 +98,7 @@ func TestResumeTokenGuard_RejectsTokenlessCDCResume(t *testing.T) {
 			// matchProjectStageErrMessage check.
 			name:     "cdc NOT in use (polling fallback), no token: allow",
 			cdcInUse: false,
-			position: &position{Mode: modeCDC, Element: "x"},
+			position: &position{Mode: modeCDC, Cursor: &cursorPosition{}},
 			wantErr:  false,
 		},
 	}
