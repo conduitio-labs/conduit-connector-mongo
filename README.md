@@ -89,7 +89,7 @@ skipped).
 > change stream. The only fallback polls for documents whose ordering field is
 > greater than the last one it read, so it never delivers an update or a delete
 > and misses an insert whose ordering field is not greater than the last one
-> read (a reviewer's probe: 2 of 3 late inserts were missed). It is off by
+> read (a reviewer's probe: 1 of 3 late inserts was missed). It is off by
 > default; set
 > `polling.acceptMissedUpdatesDeletesAndLateInserts` to `true` only if you accept those losses.
 
