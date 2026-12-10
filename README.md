@@ -82,18 +82,44 @@ number. `hex` is the value the field held. The paths of the key and of the
 payload share one list. Every record carries the metadata, with an empty list
 when it holds no ObjectID.
 
+### Starting with no position
+
+Conduit has no command that resets a position. A source starts with none when
+its connector is new: change the `id` of the source connector in the pipeline
+file (keeping the id keeps the position) and apply the file. With the Conduit
+CLI (the commands exist from Conduit v0.17, and the flag
+`--allow-position-reset` from v0.22.2: before that the flag is an error and
+`apply` deletes the old position silently, so leave the flag out and read the
+plan `deploy` prints), on a pipeline that is stopped:
+
+```
+conduit pipelines stop PIPELINE_ID
+# edit the pipeline file: give the source connector a new id, for example mongo-source-2
+conduit pipelines deploy pipeline.yaml
+conduit pipelines apply pipeline.yaml --yes --allow-position-reset
+conduit pipelines start PIPELINE_ID
+```
+
+From v0.22.2 `deploy` prints the plan, including a warning that applying it
+deletes the stored position of the old source connector, and `apply` refuses
+that plan unless `--allow-position-reset` is given. The new source takes a snapshot (when
+`snapshot` is true) and then follows the change stream, so records that already
+reached the destination are delivered again. They do not remove what the
+destination holds that the source no longer has: see the v0.4.0 release notes
+for the procedure that does.
+
 ### Error codes
 
 | code | meaning | what to do |
 | --- | --- | --- |
-| `mongo.stream.invalidated` | The collection was dropped or renamed, or its database was dropped. Everything before the event was delivered. | Recreate the collection and reset the pipeline position to start from a new snapshot. Records already delivered are delivered again. |
+| `mongo.stream.invalidated` | The collection was dropped or renamed, or its database was dropped. Everything before the event was delivered. | Recreate the collection and start the source with no position (see "Starting with no position") to read it from a new snapshot. Records already delivered are delivered again. |
 | `mongo.cdc.unsupported` | The server rejected the change stream (Azure CosmosDB for MongoDB). | Use a server with change streams, or set `polling.acceptMissedUpdatesDeletesAndLateInserts` only if you accept missed updates, deletes and late inserts. |
-| `mongo.stream.closed` | The server closed the change stream cursor and no event says why. | Restart the pipeline. If it repeats, reset the position. |
-| `mongo.resume.history_lost` | The position's resume token is older than the oplog, so changes since the last delivered record are gone. | Reset the position to start from a new snapshot, and size the oplog (`replSetResizeOplog`) for the longest outage you accept. |
+| `mongo.stream.closed` | The server closed the change stream cursor and no event says why. | Restart the pipeline. If it repeats, start the source with no position (see "Starting with no position"). |
+| `mongo.resume.history_lost` | The position's resume token is older than the oplog, so changes since the last delivered record are gone. | Start the source with no position (see "Starting with no position") to read from a new snapshot, and size the oplog (`replSetResizeOplog`) for the longest outage you accept. |
 | `mongo.snapshot.ordering_field_unusable` | Some documents have no value in `orderingField`, a null, or a value of another type than the largest one, so the snapshot would skip them. Checked once, when a snapshot starts. | Use a field every document has with one type (the default `_id`), or add the value. |
 | `mongo.record.number_not_representable` | A document holds an int64 beyond 2^53. Conduit sends structured data as a protobuf `Struct`, whose numbers are doubles, so it would arrive as a different number. | Keep the value below 2^53 or store it as a string, or set `acceptInt64RoundedToDouble` to accept the rounding. |
-| `mongo.position.ambiguous` | The position was written by a version that kept the snapshot cursor as plain JSON, which lost its BSON type, and the collection cannot tell which type it had (the document was deleted, or the number was rounded). | Reset the pipeline position to start from a new snapshot. |
-| `mongo.resume.token_invalid` | The server rejected the resume token (the collection was recreated, or the position belongs to another deployment). | Reset the position to start from a new snapshot. |
+| `mongo.position.ambiguous` | The position was written by a version that kept the snapshot cursor as plain JSON, which lost its BSON type, and the collection cannot tell which type it had (the document was deleted, or the number was rounded). | Start the source with no position (see "Starting with no position") to read from a new snapshot. |
+| `mongo.resume.token_invalid` | The server rejected the resume token (the collection was recreated, or the position belongs to another deployment). | Start the source with no position (see "Starting with no position") to read from a new snapshot. |
 
 > **Warning**
 >
