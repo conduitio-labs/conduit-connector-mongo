@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/source/mock"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-mongo/source/mock"
 	"github.com/matryer/is"
 	"go.uber.org/mock/gomock"
 )

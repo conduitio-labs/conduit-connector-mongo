@@ -151,7 +151,7 @@ func walkObjectIDs(doc bson.Raw, prefix []any, isArray bool, out []ObjectIDField
 		path := append(append([]any{}, prefix...), key)
 
 		v := e.Value()
-		switch v.Type {
+		switch v.Type { //nolint:exhaustive,nolintlint // the linter flags this only under some module paths
 		case bson.TypeObjectID:
 			out = append(out, ObjectIDField{Path: path, Hex: v.ObjectID().Hex()})
 		case bson.TypeEmbeddedDocument:

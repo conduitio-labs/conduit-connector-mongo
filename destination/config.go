@@ -19,8 +19,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/config"
-	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
+	"github.com/conduitio/conduit-connector-mongo/config"
+	"github.com/conduitio/conduit-connector-mongo/destination/writer"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 )
 

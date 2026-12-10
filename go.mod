@@ -1,4 +1,4 @@
-module github.com/conduitio-labs/conduit-connector-mongo
+module github.com/conduitio/conduit-connector-mongo
 
 go 1.26.11
 

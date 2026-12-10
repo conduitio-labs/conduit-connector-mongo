@@ -21,8 +21,8 @@ package mongo
 import (
 	_ "embed"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/destination"
-	"github.com/conduitio-labs/conduit-connector-mongo/source"
+	"github.com/conduitio/conduit-connector-mongo/destination"
+	"github.com/conduitio/conduit-connector-mongo/source"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 )
 

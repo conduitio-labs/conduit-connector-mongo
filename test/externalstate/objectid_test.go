@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/common"
-	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
-	"github.com/conduitio-labs/conduit-connector-mongo/source/iterator"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-mongo/common"
+	"github.com/conduitio/conduit-connector-mongo/destination/writer"
+	"github.com/conduitio/conduit-connector-mongo/source/iterator"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/bsontype"
 	"go.mongodb.org/mongo-driver/bson/primitive"

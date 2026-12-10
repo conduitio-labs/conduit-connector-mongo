@@ -27,9 +27,9 @@ import (
 	"testing"
 	"time"
 
-	mongoConn "github.com/conduitio-labs/conduit-connector-mongo"
-	"github.com/conduitio-labs/conduit-connector-mongo/source"
 	"github.com/conduitio/conduit-commons/opencdc"
+	mongoConn "github.com/conduitio/conduit-connector-mongo"
+	"github.com/conduitio/conduit-connector-mongo/source"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/bson"
 )

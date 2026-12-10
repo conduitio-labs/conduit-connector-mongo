@@ -24,10 +24,10 @@ import (
 	"time"
 
 	"github.com/brianvoe/gofakeit"
-	mongoConn "github.com/conduitio-labs/conduit-connector-mongo"
-	"github.com/conduitio-labs/conduit-connector-mongo/codec"
-	"github.com/conduitio-labs/conduit-connector-mongo/source"
 	"github.com/conduitio/conduit-commons/opencdc"
+	mongoConn "github.com/conduitio/conduit-connector-mongo"
+	"github.com/conduitio/conduit-connector-mongo/codec"
+	"github.com/conduitio/conduit-connector-mongo/source"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"github.com/matryer/is"
 	"go.mongodb.org/mongo-driver/bson"

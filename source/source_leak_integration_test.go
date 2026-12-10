@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/config"
+	"github.com/conduitio/conduit-connector-mongo/config"
 )
 
 // driverGoroutines counts the goroutines of the MongoDB driver's topology (the
