@@ -23,9 +23,9 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/bsonrw"
 
-	"github.com/conduitio-labs/conduit-connector-mongo/destination/mock"
-	"github.com/conduitio-labs/conduit-connector-mongo/destination/writer"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-mongo/destination/mock"
+	"github.com/conduitio/conduit-connector-mongo/destination/writer"
 	"github.com/matryer/is"
 	"go.uber.org/mock/gomock"
 )

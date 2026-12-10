@@ -15,7 +15,7 @@
 package main
 
 import (
-	mongo "github.com/conduitio-labs/conduit-connector-mongo"
+	mongo "github.com/conduitio/conduit-connector-mongo"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 )
 

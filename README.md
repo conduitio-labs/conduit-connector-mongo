@@ -488,6 +488,12 @@ pipelines:
 ```
 <!-- /readmegen:destination.parameters.yaml -->
 
+### Module path
+
+From the first release after 2026-12-09 the Go module is `github.com/conduitio/conduit-connector-mongo`
+(it was `github.com/conduitio-labs/conduit-connector-mongo`). Running the connector in a Conduit pipeline is
+not affected. Code that imports its packages must change the import path.
+
 ### How to build it
 
 Run `make build`.

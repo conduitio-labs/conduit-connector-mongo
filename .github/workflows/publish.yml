@@ -3,7 +3,7 @@
 # Adapted from ConduitIO/connector-publish-action's reference-publish-workflow.yml,
 # same file as ConduitIO/conduit-connector-s3 with the register job in dry-run mode.
 # Triggered by a version tag push: this workflow's OWN identity
-# (conduitio-labs/conduit-connector-mongo/.github/workflows/publish.yml@<tag>) is what
+# (ConduitIO/conduit-connector-mongo/.github/workflows/publish.yml@<tag>) is what
 # becomes the pinned publisher.expectedIdentityPattern on first registration in
 # the connector registry. See the action's README ("Why composite, not
 # reusable").
@@ -56,7 +56,7 @@ jobs:
           connector-name: mongo
           version: ${{ github.ref_name }}
           build-command: |
-            CGO_ENABLED=0 go build -ldflags "-s -w -X 'github.com/conduitio-labs/conduit-connector-mongo.version=${{ github.ref_name }}'" -o "$OUTPUT_PATH" ./cmd/connector
+            CGO_ENABLED=0 go build -ldflags "-s -w -X 'github.com/conduitio/conduit-connector-mongo.version=${{ github.ref_name }}'" -o "$OUTPUT_PATH" ./cmd/connector
 
       - name: Format subjects for the SLSA generator
         id: hash
@@ -108,7 +108,7 @@ jobs:
           artifacts-json: ${{ needs.build.outputs.artifacts }}
           min-conduit-version: '0.15.0'
           min-protocol-version: '0.9.0'
-          repository: https://github.com/conduitio-labs/conduit-connector-mongo
+          repository: https://github.com/ConduitIO/conduit-connector-mongo
           # First-registration only — a human-authored, tag-scoped identity
           # fragment. Omit on subsequent version bumps (routing.Decide ignores
           # it once the name exists).
