@@ -27,6 +27,7 @@ import (
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/bsoncodec"
+	"go.mongodb.org/mongo-driver/event"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"go.mongodb.org/mongo-driver/mongo/writeconcern"
@@ -47,6 +48,12 @@ type Destination struct {
 	writer Writer
 	client *mongo.Client
 	config Config
+
+	// poolMonitor, set by tests only, sees the connection pools the client opens
+	// and closes.
+	poolMonitor *event.PoolMonitor
+	// commandMonitor, set by tests only, sees the commands the client sends.
+	commandMonitor *event.CommandMonitor
 }
 
 func (d *Destination) Config() sdk.DestinationConfig {
@@ -90,6 +97,12 @@ func (d *Destination) Open(ctx context.Context) error {
 
 	var err error
 	opts := withMajorityWriteConcern(d.config.GetClientOptions()).SetRegistry(newBSONCodecRegistry())
+	if d.poolMonitor != nil { // tests count the pools they leave open
+		opts.SetPoolMonitor(d.poolMonitor)
+	}
+	if d.commandMonitor != nil { // tests see whether the sessions were ended
+		opts.SetMonitor(d.commandMonitor)
+	}
 
 	d.client, err = mongo.Connect(ctx, opts)
 	if err != nil {

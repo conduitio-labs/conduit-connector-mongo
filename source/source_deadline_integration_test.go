@@ -171,3 +171,22 @@ func TestSource_Teardown_WhileReading(t *testing.T) {
 		t.Fatalf("a Read after Teardown must say the source is closed, got %v", err)
 	}
 }
+
+// createCollection creates the collection a source opens, and drops the database
+// at the end of the test.
+func createCollection(t *testing.T, uri, db, coll string) {
+	t.Helper()
+
+	client, err := mongo.Connect(t.Context(), options.Client().ApplyURI(uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = client.Database(db).Drop(context.WithoutCancel(t.Context()))
+		_ = client.Disconnect(context.WithoutCancel(t.Context()))
+	})
+
+	if err := client.Database(db).CreateCollection(t.Context(), coll); err != nil {
+		t.Fatal(err)
+	}
+}
