@@ -164,3 +164,18 @@ func mustInsert(t *testing.T, coll *mongo.Collection, doc any) {
 }
 
 func errAs(err error, target any) bool { return err != nil && errors.As(err, target) }
+
+// plainCollection returns a collection of a client with the driver's default
+// registry, the one the destination now uses: no string becomes an ObjectID unless
+// the destination converts it itself.
+func plainCollection(t *testing.T, name string) *mongo.Collection {
+	t.Helper()
+
+	client, err := mongo.Connect(t.Context(), options.Client().ApplyURI(os.Getenv("CONNECTION_URI")))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Disconnect(context.WithoutCancel(t.Context())) })
+
+	return client.Database(dbName(t)).Collection(name)
+}

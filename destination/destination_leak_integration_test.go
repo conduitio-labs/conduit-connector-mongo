@@ -54,8 +54,8 @@ func leakDestination(t *testing.T, collection string) (*Destination, *mongo.Clie
 	}
 
 	d := &Destination{config: Config{
-		UpdateMode: "replace",
-		Config:     config.Config{URIStr: uri, DB: "test_destination_leak", Collection: collection},
+		UpdateMode: "replace", ObjectIDCoercion: "none",
+		Config: config.Config{URIStr: uri, DB: "test_destination_leak", Collection: collection},
 	}}
 	if err := d.config.Config.Validate(t.Context()); err != nil {
 		t.Fatal(err)

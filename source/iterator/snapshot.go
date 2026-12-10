@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/bson"
@@ -194,6 +195,9 @@ func (s *snapshot) next(_ context.Context) (opencdc.Record, error) {
 	metadata := make(opencdc.Metadata)
 	metadata.SetCollection(s.collection.Name())
 	metadata.SetCreatedAt(time.Now())
+	// guard: objectid-marked tests=TestExternalState_MongoToMongoKeepsObjectIDs
+	metadata[common.MetadataObjectIDFields] = common.EncodeObjectIDFields(
+		dedupe(common.ObjectIDFieldsOf(s.cursor.Current, nil)))
 
 	if s.polling {
 		return sdk.Util.Source.NewRecordCreate(

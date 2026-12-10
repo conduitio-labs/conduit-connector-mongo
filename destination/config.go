@@ -37,6 +37,14 @@ type Config struct {
 	// `replace` when records carry whole documents (the MongoDB source's do) and
 	// `merge` when they carry only the changed fields.
 	UpdateMode string `json:"updateMode"`
+	// ObjectIDCoercion is what the destination does with a hex string in a record
+	// that does not list its ObjectID fields in `mongo.objectIdFields`, and it has no
+	// default: the destination refuses to open until it is set. `hexStrings`
+	// converts every 24-character hex string, in any field, to an ObjectID (what
+	// earlier versions did to every record). `none` keeps every string a string.
+	// Records from the MongoDB source list their ObjectID fields, and then only those
+	// fields are converted whatever this says.
+	ObjectIDCoercion string `json:"objectIdCoercion"`
 }
 
 func (c *Config) Validate(ctx context.Context) error {
@@ -48,6 +56,11 @@ func (c *Config) Validate(ctx context.Context) error {
 		c.UpdateMode != string(writer.UpdateModeMerge) {
 		errs = append(errs, fmt.Errorf("updateMode must be %q or %q, got %q",
 			writer.UpdateModeReplace, writer.UpdateModeMerge, c.UpdateMode))
+	}
+	if c.ObjectIDCoercion != "" && c.ObjectIDCoercion != string(writer.ObjectIDHexStrings) &&
+		c.ObjectIDCoercion != string(writer.ObjectIDNone) {
+		errs = append(errs, fmt.Errorf("objectIdCoercion must be %q or %q, got %q",
+			writer.ObjectIDHexStrings, writer.ObjectIDNone, c.ObjectIDCoercion))
 	}
 	if err := c.DefaultDestinationMiddleware.Validate(ctx); err != nil {
 		errs = append(errs, err)

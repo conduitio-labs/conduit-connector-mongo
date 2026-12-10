@@ -96,7 +96,7 @@ func TestAcceptance(t *testing.T) {
 
 	// the destination has no default update mode and refuses to open without one;
 	// the source does not know the parameter. Both use the collection beforeTest picks.
-	dstCfg := map[string]string{"updateMode": "replace"}
+	dstCfg := map[string]string{"updateMode": "replace", "objectIdCoercion": "hexStrings"}
 	for k, v := range cfg {
 		dstCfg[k] = v
 	}

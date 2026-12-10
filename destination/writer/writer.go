@@ -22,9 +22,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -56,6 +58,14 @@ const (
 	CodeUpdateModeRequired = "mongo.destination.update_mode_required"
 	// CodeNumberNotRepresentable: a number in a record cannot be stored exactly.
 	CodeNumberNotRepresentable = "mongo.destination.number_not_representable"
+	// CodeObjectIDCoercionRequired: objectIdCoercion is not set.
+	CodeObjectIDCoercionRequired = "mongo.destination.object_id_coercion_required"
+	// CodeObjectIDMetadataInvalid: mongo.objectIdFields cannot be read.
+	CodeObjectIDMetadataInvalid = "mongo.destination.object_id_metadata_invalid"
+	// CodeObjectIDPathMissing: a field listed as an ObjectID is not in the record.
+	CodeObjectIDPathMissing = "mongo.objectid.path_missing"
+	// CodeObjectIDValueChanged: a field listed as an ObjectID holds another value.
+	CodeObjectIDValueChanged = "mongo.objectid.value_changed"
 	// CodeDuplicateKey: a unique index other than _id rejected the document.
 	CodeDuplicateKey = "mongo.destination.duplicate_key"
 )
@@ -104,6 +114,7 @@ func (e *CodedError) Is(target error) bool {
 type Writer struct {
 	collection *mongo.Collection
 	mode       UpdateMode
+	coercion   ObjectIDCoercion
 }
 
 // UpdateMode is how an update record is applied.
@@ -116,6 +127,29 @@ const (
 	// UpdateModeMerge sets the fields the record carries and keeps the others.
 	UpdateModeMerge UpdateMode = "merge"
 )
+
+// ObjectIDCoercion is what the writer does with a hex string in a record that does
+// not say which of its fields are ObjectIDs.
+type ObjectIDCoercion string
+
+// The coercion modes.
+const (
+	// ObjectIDHexStrings converts every 24-character hex string, in any field, to
+	// an ObjectID.
+	ObjectIDHexStrings ObjectIDCoercion = "hexStrings"
+	// ObjectIDNone keeps every string a string.
+	ObjectIDNone ObjectIDCoercion = "none"
+)
+
+// WithObjectIDCoercion sets how records without mongo.objectIdFields are written.
+// The default is [ObjectIDNone].
+func WithObjectIDCoercion(mode ObjectIDCoercion) Option {
+	return func(w *Writer) {
+		if mode != "" {
+			w.coercion = mode
+		}
+	}
+}
 
 // Option configures a [Writer].
 type Option func(*Writer)
@@ -135,6 +169,7 @@ func NewWriter(collection *mongo.Collection, opts ...Option) *Writer {
 	writer := &Writer{
 		collection: collection,
 		mode:       UpdateModeReplace,
+		coercion:   ObjectIDNone,
 	}
 	for _, opt := range opts {
 		opt(writer)
@@ -171,6 +206,10 @@ func (w *Writer) upsert(ctx context.Context, record opencdc.Record) error {
 
 	filter, err := keyFilter(record, doc)
 	if err != nil {
+		return err
+	}
+
+	if err := w.coerce(record, filter, doc); err != nil {
 		return err
 	}
 
@@ -221,6 +260,10 @@ func (w *Writer) update(ctx context.Context, record opencdc.Record) error {
 		return newKeyMissing()
 	}
 
+	if err := w.coerce(record, filter, doc); err != nil {
+		return err
+	}
+
 	if w.mode == UpdateModeMerge {
 		return w.merge(ctx, filter, doc)
 	}
@@ -265,6 +308,10 @@ func (w *Writer) delete(ctx context.Context, record opencdc.Record) error {
 	}
 	if len(filter) == 0 {
 		return newKeyMissing()
+	}
+
+	if err := w.coerce(record, filter); err != nil {
+		return err
 	}
 
 	// a document that is already gone is the state a delete asks for
@@ -414,4 +461,176 @@ func convertNumbers(v any) (any, error) {
 	}
 
 	return v, nil
+}
+
+// coerce turns the strings that are ObjectIDs into ObjectIDs, in place.
+//
+// The MongoDB source lists the fields whose values were ObjectIDs in
+// mongo.objectIdFields, each with the hex string it held. Only those are converted,
+// so a string that merely looks like an ObjectID stays a string. A listed field
+// must still be in the record with the value it had: a processor that renamed it or
+// changed its value would otherwise get an ObjectID where the list no longer
+// describes the record, or a hex string written as a string where it was one, and
+// the write stops with a code instead. A record without the list (another source, or
+// a processor removed the metadata) follows the objectIdCoercion setting.
+//
+// Invariant 6: no silent coercion.
+// guard: objectid-listed-only tests=TestExternalState_MongoToMongoKeepsObjectIDs
+func (w *Writer) coerce(record opencdc.Record, roots ...opencdc.StructuredData) error {
+	raw, marked := record.Metadata[common.MetadataObjectIDFields]
+	if !marked {
+		if w.coercion == ObjectIDHexStrings {
+			for _, r := range roots {
+				convertAllHex(r)
+			}
+		}
+
+		return nil
+	}
+
+	fields, err := common.DecodeObjectIDFields(raw)
+	if err != nil {
+		return &CodedError{
+			Code: CodeObjectIDMetadataInvalid, Msg: "the record's mongo.objectIdFields cannot be read",
+			Fix: "do not edit mongo.objectIdFields; remove it to write the record under objectIdCoercion", Err: err,
+		}
+	}
+
+	// guard: objectid-path-missing tests=TestWriter_ObjectIDFieldsMetadata
+	for _, f := range fields {
+		found := false
+
+		for _, r := range roots {
+			ok, err := convertField(r, f)
+			if err != nil {
+				return err
+			}
+			found = found || ok
+		}
+
+		if !found {
+			return &CodedError{
+				Code: CodeObjectIDPathMissing,
+				Msg: fmt.Sprintf("mongo.objectIdFields lists %s as an ObjectID but the record has no such field",
+					pathString(f.Path)),
+				Fix: "a processor renamed or removed the field: it must update or remove mongo.objectIdFields too; " +
+					"without the metadata the record is written under objectIdCoercion",
+			}
+		}
+	}
+
+	return nil
+}
+
+func pathString(path []any) string {
+	b, _ := json.Marshal(path) //nolint:errchkjson // strings and ints only
+
+	return string(b)
+}
+
+// convertField converts the value at the field's path, and reports whether the
+// path is in the document. It fails when the value is not the hex string the source
+// listed.
+func convertField(doc any, f common.ObjectIDField) (bool, error) {
+	node := doc
+	last := len(f.Path) - 1
+
+	for i, step := range f.Path {
+		if sd, ok := node.(opencdc.StructuredData); ok {
+			node = map[string]any(sd)
+		}
+
+		var next any
+
+		switch n := node.(type) {
+		case map[string]any:
+			key, ok := step.(string)
+			if !ok {
+				return false, nil
+			}
+			v, ok := n[key]
+			if !ok {
+				return false, nil
+			}
+			if i == last {
+				oid, err := toObjectID(v, f)
+				if err != nil {
+					return true, err
+				}
+				n[key] = oid
+
+				return true, nil
+			}
+			next = v
+
+		case []any:
+			idx, ok := step.(int)
+			if !ok || idx >= len(n) {
+				return false, nil
+			}
+			if i == last {
+				oid, err := toObjectID(n[idx], f)
+				if err != nil {
+					return true, err
+				}
+				n[idx] = oid
+
+				return true, nil
+			}
+			next = n[idx]
+
+		default:
+			return false, nil
+		}
+
+		node = next
+	}
+
+	return false, nil
+}
+
+func toObjectID(v any, f common.ObjectIDField) (primitive.ObjectID, error) {
+	if str, ok := v.(string); ok && str == f.Hex {
+		if oid, err := primitive.ObjectIDFromHex(str); err == nil {
+			return oid, nil
+		}
+	}
+
+	return primitive.NilObjectID, &CodedError{
+		Code: CodeObjectIDValueChanged,
+		Msg: fmt.Sprintf("mongo.objectIdFields lists %s as the ObjectID %s but the record holds %v (%T)",
+			pathString(f.Path), f.Hex, v, v),
+		Fix: "a processor changed the field: it must update or remove mongo.objectIdFields too; " +
+			"without the metadata the record is written under objectIdCoercion",
+	}
+}
+
+// convertAllHex converts every 24-character hex string in the value, in place.
+func convertAllHex(node any) {
+	switch n := node.(type) {
+	case opencdc.StructuredData:
+		convertAllHex(map[string]any(n))
+	case map[string]any:
+		for k, v := range n {
+			if str, ok := v.(string); ok {
+				if oid, err := primitive.ObjectIDFromHex(str); err == nil {
+					n[k] = oid
+				}
+
+				continue
+			}
+			convertAllHex(v)
+		}
+	case []any:
+		for i, v := range n {
+			if str, ok := v.(string); ok {
+				if oid, err := primitive.ObjectIDFromHex(str); err == nil {
+					n[i] = oid
+				}
+
+				continue
+			}
+			convertAllHex(v)
+		}
+	}
 }

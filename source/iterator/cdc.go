@@ -16,10 +16,12 @@ package iterator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/conduitio-labs/conduit-connector-mongo/common"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/bson"
@@ -104,6 +106,10 @@ type changeStreamEvent struct {
 		// Collection is the name of a collection where the event occurred.
 		Collection string `bson:"coll"`
 	} `bson:"ns"`
+	// objectIDFields lists the fields of the event whose values are ObjectIDs; see
+	// [common.MetadataObjectIDFields]. It is read from the raw event, where the type
+	// is still known.
+	objectIDFields []common.ObjectIDField
 	// To is the namespace a collection was renamed to (rename events).
 	To struct {
 		Database   string `bson:"db"`
@@ -137,6 +143,8 @@ func (e changeStreamEvent) toRecord(acceptRounded bool) (opencdc.Record, error) 
 	metadata := make(opencdc.Metadata)
 	metadata.SetCollection(e.Namespace.Collection)
 	metadata.SetCreatedAt(e.WallTime)
+	// guard: objectid-marked tests=TestExternalState_MongoToMongoKeepsObjectIDs
+	metadata[common.MetadataObjectIDFields] = common.EncodeObjectIDFields(e.objectIDFields)
 
 	switch e.OperationType {
 	case operationTypeInsert:
@@ -288,12 +296,45 @@ func (c *cdc) next(_ context.Context) (opencdc.Record, error) {
 		return opencdc.Record{}, fmt.Errorf("decode change stream event: %w", err)
 	}
 
+	event.objectIDFields = eventObjectIDFields(c.changeStream.Current)
+
 	record, err := event.toRecord(c.acceptRounded)
 	if err != nil {
 		return opencdc.Record{}, fmt.Errorf("convert event to opencdc.Record: %w", err)
 	}
 
 	return record, nil
+}
+
+// eventObjectIDFields returns the ObjectIDs in the key and the document of a raw
+// change stream event, as one list.
+func eventObjectIDFields(event bson.Raw) []common.ObjectIDField {
+	var fields []common.ObjectIDField
+	for _, field := range []string{"documentKey", "fullDocument"} {
+		v, err := event.LookupErr(field)
+		if err != nil || v.Type != bson.TypeEmbeddedDocument {
+			continue
+		}
+		fields = common.ObjectIDFieldsOf(v.Document(), fields)
+	}
+
+	return dedupe(fields)
+}
+
+// dedupe drops the fields whose path was already listed: the _id of the key and the
+// _id of the document are one field.
+func dedupe(in []common.ObjectIDField) []common.ObjectIDField {
+	seen := make(map[string]bool, len(in))
+	out := in[:0:0]
+	for _, f := range in {
+		k, _ := json.Marshal(f.Path) //nolint:errchkjson // strings and ints only
+		if !seen[string(k)] {
+			seen[string(k)] = true
+			out = append(out, f)
+		}
+	}
+
+	return out
 }
 
 // stop stops the iterator.
