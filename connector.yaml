@@ -86,7 +86,10 @@ specification:
     Conduit has no command that resets a position. A source starts with none when
     its connector is new: change the `id` of the source connector in the pipeline
     file (keeping the id keeps the position) and apply the file. With the Conduit
-    CLI, on a pipeline that is stopped:
+    CLI (the commands exist from Conduit v0.17, and the flag
+    `--allow-position-reset` from v0.22.2: before that the flag is an error and
+    `apply` deletes the old position silently, so leave the flag out and read the
+    plan `deploy` prints), on a pipeline that is stopped:
 
     ```
     conduit pipelines stop PIPELINE_ID
@@ -96,9 +99,9 @@ specification:
     conduit pipelines start PIPELINE_ID
     ```
 
-    `deploy` prints the plan, including a warning that applying it deletes the stored
-    position of the old source connector; `apply` refuses that plan unless
-    `--allow-position-reset` is given. The new source takes a snapshot (when
+    From v0.22.2 `deploy` prints the plan, including a warning that applying it
+    deletes the stored position of the old source connector, and `apply` refuses
+    that plan unless `--allow-position-reset` is given. The new source takes a snapshot (when
     `snapshot` is true) and then follows the change stream, so records that already
     reached the destination are delivered again. They do not remove what the
     destination holds that the source no longer has: see the v0.4.0 release notes
