@@ -91,7 +91,7 @@ func TestKill9Helper(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	out, err := os.OpenFile(
+	out, err := os.OpenFile( //nolint:gosec // a path the parent test gave this test binary
 		os.Getenv(childOut), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600,
 	)
 	if err != nil {

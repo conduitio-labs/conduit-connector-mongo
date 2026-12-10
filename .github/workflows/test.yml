@@ -13,6 +13,13 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # the servers the connector is tested against
+        mongo: ['mongo:7.0', 'mongo:8.0']
+    env:
+      MONGO_IMAGE: ${{ matrix.mongo }}
     steps:
       - uses: actions/checkout@v4
 

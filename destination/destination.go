@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/conduitio-labs/conduit-connector-mongo/codec"
 	"github.com/conduitio-labs/conduit-connector-mongo/common"
@@ -32,6 +33,9 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"go.mongodb.org/mongo-driver/mongo/writeconcern"
 )
+
+// teardownTimeout bounds closing the connection pool.
+const teardownTimeout = 10 * time.Second
 
 // Writer defines a writer interface needed for the [Destination].
 type Writer interface {
@@ -81,11 +85,15 @@ func (d *Destination) Open(ctx context.Context) error {
 	}
 
 	if err = d.client.Ping(ctx, nil); err != nil {
+		d.closeClient(ctx)
+
 		return fmt.Errorf("ping to mongo: %w", err)
 	}
 
 	collection, err := common.GetMongoCollection(ctx, d.client, d.config.DB, d.config.Collection)
 	if err != nil {
+		d.closeClient(ctx)
+
 		return fmt.Errorf("get mongo collection: %w", err)
 	}
 
@@ -110,6 +118,16 @@ func withMajorityWriteConcern(opts *options.ClientOptions) *options.ClientOption
 	return opts
 }
 
+// closeClient releases the connection pool of a failed Open. Teardown is not
+// called for a connector that did not open.
+func (d *Destination) closeClient(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	defer cancel()
+
+	_ = d.client.Disconnect(ctx)
+	d.client = nil
+}
+
 func newBSONCodecRegistry() *bsoncodec.Registry {
 	registry := bson.NewRegistry()
 	registry.RegisterKindEncoder(reflect.String, codec.StringObjectIDCodec{})
@@ -130,6 +148,12 @@ func (d *Destination) Write(ctx context.Context, records []opencdc.Record) (int,
 
 // Teardown gracefully closes connections.
 func (d *Destination) Teardown(ctx context.Context) error {
+	// The context Conduit passes is cancelled when the pipeline stops, and a
+	// cancelled context makes the driver abandon the connection pool and leave its
+	// goroutines behind. Closing is bounded by its own timeout instead.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	defer cancel()
+
 	if d.client != nil {
 		if err := d.client.Disconnect(ctx); err != nil {
 			return fmt.Errorf("client disconnect: %w", err)

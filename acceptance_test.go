@@ -49,6 +49,9 @@ func (d driver) GenerateRecord(t *testing.T, operation opencdc.Operation) opencd
 
 	return opencdc.Record{
 		Operation: operation,
+		// acceptance suite v2 acknowledges by position: a position that repeats
+		// is an ack that repeats
+		Position: opencdc.Position(id),
 		Key: opencdc.StructuredData{
 			"_id": id,
 		},
@@ -64,6 +67,18 @@ func (d driver) GenerateRecord(t *testing.T, operation opencdc.Operation) opencd
 			},
 		},
 	}
+}
+
+// GeneratePoisonRecord overrides the [sdk.ConfigurableAcceptanceTestDriver] method of
+// the same name for the write count case (DST-12): a create with no document is a
+// record the destination refuses every time, with mongo.destination.empty_payload.
+func (d driver) GeneratePoisonRecord(t *testing.T, operation opencdc.Operation) opencdc.Record {
+	t.Helper()
+
+	rec := d.GenerateRecord(t, operation)
+	rec.Payload.After = nil
+
+	return rec
 }
 
 func TestAcceptance(t *testing.T) {
@@ -87,10 +102,25 @@ func TestAcceptance(t *testing.T) {
 	}
 	before := beforeTest(cfg)
 
-	sdk.AcceptanceTest(t, driver{
+	sdk.AcceptanceTestV2(t, driver{
 		sdk.ConfigurableAcceptanceTestDriver{
 			Config: sdk.ConfigurableAcceptanceTestDriverConfig{
 				Connector:         Connector,
+				ReadAllFromSource: true,
+				// Not claimed: OrdersByKey. The suite writes several records with one key
+				// and expects each to be stored; this destination keeps one document per
+				// key, so the case cannot apply. Order per key is covered by
+				// TestWriter_OrderPerKey and TestCDC_OrderPerDocumentKey.
+				Capabilities: sdk.AcceptanceCapabilities{
+					Source: sdk.SourceCapabilities{
+						ExactResume:     true,
+						SchemaEvolution: sdk.SchemaEvolutionEvolve,
+					},
+					Destination: sdk.DestinationCapabilities{
+						Idempotence:     sdk.IdempotenceYes,
+						SchemaEvolution: sdk.SchemaEvolutionEvolve,
+					},
+				},
 				SourceConfig:      cfg,
 				DestinationConfig: dstCfg,
 				BeforeTest: func(t *testing.T) {
@@ -112,10 +142,10 @@ func beforeTest(cfg map[string]string) func(*testing.T) {
 		is := is.New(t)
 
 		// create a test mongo client
-		mongoClient, err := createTestMongoClient(t.Context(), cfg["uri"])
+		mongoClient, err := createTestMongoClient(context.WithoutCancel(t.Context()), cfg["uri"])
 		is.NoErr(err)
 		defer func() {
-			err = mongoClient.Disconnect(t.Context())
+			err = mongoClient.Disconnect(context.WithoutCancel(t.Context()))
 			is.NoErr(err)
 		}()
 
@@ -123,7 +153,7 @@ func beforeTest(cfg map[string]string) func(*testing.T) {
 
 		// connect to the test database and create a collection
 		testDatabase := mongoClient.Database(cfg["db"])
-		is.NoErr(testDatabase.CreateCollection(t.Context(), cfg["collection"]))
+		is.NoErr(testDatabase.CreateCollection(context.WithoutCancel(t.Context()), cfg["collection"]))
 	}
 }
 
@@ -135,10 +165,10 @@ func afterTest(cfg map[string]string) func(*testing.T) {
 		is := is.New(t)
 
 		// create a test mongo client
-		mongoClient, err := createTestMongoClient(t.Context(), cfg["uri"])
+		mongoClient, err := createTestMongoClient(context.WithoutCancel(t.Context()), cfg["uri"])
 		is.NoErr(err)
 		defer func() {
-			err = mongoClient.Disconnect(t.Context())
+			err = mongoClient.Disconnect(context.WithoutCancel(t.Context()))
 			is.NoErr(err)
 		}()
 
@@ -147,7 +177,7 @@ func afterTest(cfg map[string]string) func(*testing.T) {
 		testCollection := testDatabase.Collection(cfg["collection"])
 
 		// drop the test collection
-		err = testCollection.Drop(t.Context())
+		err = testCollection.Drop(context.WithoutCancel(t.Context()))
 		is.NoErr(err)
 	}
 }

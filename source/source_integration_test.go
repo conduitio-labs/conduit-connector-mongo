@@ -485,6 +485,7 @@ func prepareConfig(t *testing.T, cfg *source.Config) {
 		"uri":                                uri,
 		"db":                                 testDB,
 		"collection":                         fmt.Sprintf("%s_%d", testCollectionPrefix, time.Now().UnixNano()),
+		"sdk.batch.size":                     "0", // these tests call Read one record at a time
 		"sdk.schema.extract.key.enabled":     "false",
 		"sdk.schema.extract.payload.enabled": "false",
 	}

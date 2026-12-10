@@ -35,6 +35,8 @@ const (
 	decimal128NaNHigh = 0x7c00000000000000
 	// typeNumber is the $type alias of every numeric BSON type.
 	typeNumber = "number"
+	// typeDate is the $type alias of a date.
+	typeDate = "date"
 	// opGreater is the $gt query operator.
 	opGreater = "$gt"
 )
@@ -340,7 +342,7 @@ func typeAlias(value bson.RawValue) (string, bool) {
 	case bson.TypeObjectID:
 		return "objectId", true
 	case bson.TypeDateTime:
-		return "date", true
+		return typeDate, true
 	case bson.TypeTimestamp:
 		return "timestamp", true
 	default:

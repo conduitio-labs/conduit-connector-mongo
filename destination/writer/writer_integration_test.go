@@ -348,3 +348,29 @@ func TestWriter_Int64IsStoredExactly(t *testing.T) {
 		}
 	})
 }
+
+// Records for one key are written in the order they arrive: the document the
+// collection ends with is the last one written, through any mix of operations.
+func TestWriter_OrderPerKey(t *testing.T) {
+	t.Parallel()
+
+	w, coll := newWriter(t)
+
+	for i := range 200 {
+		op := opencdc.OperationUpdate
+		if i == 0 {
+			op = opencdc.OperationCreate
+		}
+		mustWrite(t, w, record(op, "k", fields{"_id": "k", "seq": i}))
+	}
+	doc, ok := find(t, coll, "k")
+	if !ok || doc["seq"] != int64(199) {
+		t.Fatalf("want the last write (seq 199), got %v", doc)
+	}
+
+	mustWrite(t, w, record(opencdc.OperationDelete, "k", nil))
+	mustWrite(t, w, record(opencdc.OperationCreate, "k", fields{"_id": "k", "seq": 1000}))
+	if doc, ok := find(t, coll, "k"); !ok || doc["seq"] != int64(1000) {
+		t.Fatalf("want the create after the delete, got %v %v", doc, ok)
+	}
+}

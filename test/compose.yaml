@@ -1,14 +1,20 @@
+# A single-node replica set: change streams need one. The image is chosen with
+# MONGO_IMAGE (CI runs 7.0 and 8.0).
 services:
   mongo:
-    image: 'mongo:5'
-    container_name: mongo
+    image: ${MONGO_IMAGE:-mongo:7.0}
     command:
       - '--replSet'
       - test
       - '--bind_ip_all'
+      # the smallest oplog the server accepts; test/externalstate rolls it
+      - '--oplogSize'
+      - '990'
     ports:
       - "27017:27017"
     healthcheck:
-      test: 'test $$(echo "rs.initiate().ok || rs.status().ok" | mongo --quiet) -eq 1'
-      interval: 10s
-      start_period: 30s
+      test: 'mongosh --quiet --eval "try { rs.status().ok } catch (e) { rs.initiate().ok }" | grep -q 1'
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
