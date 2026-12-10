@@ -87,12 +87,13 @@ func (s *Source) Open(ctx context.Context, sdkPosition opencdc.Position) error {
 	}
 
 	s.iterator, err = iterator.NewCombined(ctx, iterator.CombinedParams{
-		Collection:                 collection,
-		BatchSize:                  s.config.BatchSize,
-		Snapshot:                   s.config.Snapshot,
-		OrderingField:              s.config.OrderingField,
-		AcceptInt64RoundedToDouble: s.config.AcceptInt64RoundedToDouble,
-		SDKPosition:                sdkPosition,
+		Collection:                               collection,
+		BatchSize:                                s.config.BatchSize,
+		Snapshot:                                 s.config.Snapshot,
+		OrderingField:                            s.config.OrderingField,
+		AcceptInt64RoundedToDouble:               s.config.AcceptInt64RoundedToDouble,
+		AcceptMissedUpdatesDeletesAndLateInserts: s.config.Polling.AcceptMissedUpdatesDeletesAndLateInserts,
+		SDKPosition:                              sdkPosition,
 	})
 	if err != nil {
 		return fmt.Errorf("create combined iterator: %w", err)

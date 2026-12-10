@@ -73,6 +73,7 @@ skipped).
 | code | meaning | what to do |
 | --- | --- | --- |
 | `mongo.stream.invalidated` | The collection was dropped or renamed, or its database was dropped. Everything before the event was delivered. | Recreate the collection and reset the pipeline position to start from a new snapshot. Records already delivered are delivered again. |
+| `mongo.cdc.unsupported` | The server rejected the change stream (Azure CosmosDB for MongoDB). | Use a server with change streams, or set `polling.acceptMissedUpdatesDeletesAndLateInserts` only if you accept missed updates, deletes and late inserts. |
 | `mongo.stream.closed` | The server closed the change stream cursor and no event says why. | Restart the pipeline. If it repeats, reset the position. |
 | `mongo.resume.history_lost` | The position's resume token is older than the oplog, so changes since the last delivered record are gone. | Reset the position to start from a new snapshot, and size the oplog (`replSetResizeOplog`) for the longest outage you accept. |
 | `mongo.snapshot.ordering_field_unusable` | Some documents have no value in `orderingField`, a null, or a value of another type than the largest one, so the snapshot would skip them. Checked once, when a snapshot starts. | Use a field every document has with one type (the default `_id`), or add the value. |
@@ -84,8 +85,13 @@ skipped).
 >
 > [Azure CosmosDB for MongoDB](https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/change-streams)
 > has very limited support for Change Streams, so they cannot be used for CDC.
-> If CDC is not possible, like in the case with CosmosDB, the connector only
-> supports detecting insert operations by polling for new documents.
+> The source stops with `mongo.cdc.unsupported` when the server rejects the
+> change stream. The only fallback polls for documents whose ordering field is
+> greater than the last one it read, so it never delivers an update or a delete
+> and misses an insert whose ordering field is not greater than the last one
+> read (a reviewer's probe: 1 of 3 late inserts was missed). It is off by
+> default; set
+> `polling.acceptMissedUpdatesDeletesAndLateInserts` to `true` only if you accept those losses.
 
 ### Key handling
 
@@ -236,6 +242,16 @@ pipelines:
           # Type: string
           # Required: no
           orderingField: "_id"
+          # AcceptMissedUpdatesDeletesAndLateInserts lets the source poll for
+          # new documents when the server does not support change streams (Azure
+          # CosmosDB for MongoDB). Polling reads documents whose orderingField
+          # is greater than the last one it saw, so it never delivers an update
+          # or a delete, and misses an insert whose orderingField is not greater
+          # than the last one read (a late insert). Without this setting the
+          # source stops with `mongo.cdc.unsupported`.
+          # Type: bool
+          # Required: no
+          polling.acceptMissedUpdatesDeletesAndLateInserts: "false"
           # Snapshot determines whether the connector will take a snapshot of
           # the entire collection before starting CDC mode.
           # Type: bool
