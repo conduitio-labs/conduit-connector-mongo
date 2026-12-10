@@ -16,12 +16,14 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/conduitio-labs/conduit-connector-mongo/config"
+	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.mongodb.org/mongo-driver/event"
 )
 
@@ -93,10 +95,24 @@ func TestSource_Open_PingFailureClosesTheClient(t *testing.T) {
 }
 
 // Teardown is called with the context of a pipeline that is stopping, which is
-// already cancelled. Closing the client with it must still close every pool.
-func TestSource_Teardown_ClosesEveryPoolWithACancelledContext(t *testing.T) {
+// already cancelled. The driver closes its connection pools whatever the context
+// says, so pools are not what the fix protects. What a cancelled context loses is
+// the commands that tell the server to let go: killCursors for the open change
+// stream, and endSessions for the sessions the client used. Without them the
+// server keeps the cursor until it times out and the sessions until they expire.
+// Close also reports the cancelled context as an error, which Teardown returns.
+func TestSource_Teardown_TellsTheServerToLetGoWithACancelledContext(t *testing.T) {
 	uri := rawURI(t)
-	counts := &poolCounts{}
+
+	var killCursors, endSessions atomic.Int32
+	commands := &event.CommandMonitor{Succeeded: func(_ context.Context, e *event.CommandSucceededEvent) {
+		switch e.CommandName {
+		case "killCursors":
+			killCursors.Add(1)
+		case "endSessions":
+			endSessions.Add(1)
+		}
+	}}
 
 	coll := fmt.Sprintf("c_%d", time.Now().UnixNano())
 	s := &Source{
@@ -105,7 +121,7 @@ func TestSource_Teardown_ClosesEveryPoolWithACancelledContext(t *testing.T) {
 			BatchSize:     100,
 			OrderingField: "_id",
 		},
-		poolMonitor: counts.monitor(),
+		commandMonitor: commands,
 	}
 	if err := s.config.Config.Validate(t.Context()); err != nil {
 		t.Fatal(err)
@@ -117,12 +133,23 @@ func TestSource_Teardown_ClosesEveryPoolWithACancelledContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	if err := s.Teardown(ctx); err != nil {
+	// the open change stream holds a server-side cursor; reading uses a session
+	if _, err := s.Read(t.Context()); err != nil && !errors.Is(err, sdk.ErrBackoffRetry) {
 		t.Fatal(err)
 	}
 
-	counts.wantAllClosed(t, "after Teardown with a cancelled context")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := s.Teardown(ctx) // checked after the commands: they are what is being tested
+
+	if killCursors.Load() == 0 {
+		t.Fatal("Teardown with a cancelled context did not kill the change stream's cursor on the server")
+	}
+	if endSessions.Load() == 0 {
+		t.Fatal("Teardown with a cancelled context did not end the server sessions")
+	}
+	if err != nil {
+		t.Fatalf("Teardown with a cancelled context failed: %v", err)
+	}
 }

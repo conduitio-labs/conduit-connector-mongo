@@ -72,6 +72,8 @@ type Source struct {
 	// poolMonitor, set by tests only, sees the connection pools the client opens
 	// and closes.
 	poolMonitor *event.PoolMonitor
+	// commandMonitor, set by tests only, sees the commands the client sends.
+	commandMonitor *event.CommandMonitor
 }
 
 func (s *Source) Config() sdk.SourceConfig {
@@ -103,6 +105,9 @@ func (s *Source) Open(ctx context.Context, sdkPosition opencdc.Position) error {
 	opts := s.config.GetClientOptions().SetRegistry(newBSONCodecRegistry())
 	if s.poolMonitor != nil { // tests count the pools they leave open
 		opts.SetPoolMonitor(s.poolMonitor)
+	}
+	if s.commandMonitor != nil { // tests see whether the server was told to let go
+		opts.SetMonitor(s.commandMonitor)
 	}
 
 	var err error
