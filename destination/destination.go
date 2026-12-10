@@ -160,9 +160,11 @@ func (d *Destination) Write(ctx context.Context, records []opencdc.Record) (int,
 
 // Teardown gracefully closes connections.
 func (d *Destination) Teardown(ctx context.Context) error {
-	// The context Conduit passes is cancelled when the pipeline stops, and a
-	// cancelled context makes the driver abandon the connection pool and leave its
-	// goroutines behind. Closing is bounded by its own timeout instead.
+	// The context Conduit passes is cancelled when the pipeline stops. The driver
+	// closes its connection pools whatever the context says, but with a cancelled
+	// context it never sends endSessions, so the server keeps the sessions the
+	// client used until they time out. Closing is bounded by a timeout of its own
+	// instead.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
 	defer cancel()
 

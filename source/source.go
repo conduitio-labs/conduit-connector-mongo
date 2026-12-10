@@ -204,9 +204,13 @@ func (s *Source) Ack(ctx context.Context, position opencdc.Position) error {
 
 // Teardown closes connections, stops iterators and prepares for a graceful shutdown.
 func (s *Source) Teardown(ctx context.Context) error {
-	// The context Conduit passes is cancelled when the pipeline stops, and a
-	// cancelled context makes the driver abandon the connection pool and leave its
-	// goroutines behind. Closing is bounded by its own timeout instead.
+	// The context Conduit passes is cancelled when the pipeline stops. The driver
+	// closes its connection pools whatever the context says, but with a cancelled
+	// context it never sends the commands that tell the server to let go:
+	// killCursors for the open change stream and endSessions for the sessions the
+	// client used, and closing the change stream returns the context's error. The
+	// server then keeps the cursor and the sessions until they time out. Closing is
+	// bounded by a timeout of its own instead.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
 	defer cancel()
 
