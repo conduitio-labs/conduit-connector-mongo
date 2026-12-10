@@ -218,7 +218,7 @@ specification:
     | `mongo.destination.number_not_representable` | An integer in a record does not fit an `int64`. | Send it as a string or keep it within range. |
     | `mongo.destination.empty_payload` | A create or update has no document. | Check for a processor that removes the payload. |
     | `mongo.destination.duplicate_key` | A unique index other than `_id` rejected the document. | Resolve the clash. The record is retried from the same position. |
-  version: v0.3.1
+  version: v0.4.0
   author: Meroxa, Inc.
   source:
     parameters:
