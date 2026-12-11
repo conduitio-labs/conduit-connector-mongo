@@ -64,9 +64,12 @@ so a date, a Decimal128, an int64, an ObjectID and a string that looks like one
 resume as the type they had. Positions written by earlier versions (no
 `version`) hold the cursor as plain JSON; on resume the source asks the
 collection which type the cursor had, and stops with `mongo.position.ambiguous`
-when it cannot tell. Rolling back to an earlier version restarts a snapshot
-that was in progress from its beginning (documents are delivered again, none are
-skipped).
+when it cannot tell. There is no safe rollback from v0.4.0 to
+v0.3.1: v0.3.1 drops `replace` events and goes silent after a collection drop on
+a change stream position, and can skip documents on a snapshot position when
+`orderingField` is not unique. If something is wrong, fix forward on v0.4.0 or
+later. See [`docs/releases/v0.4.0.md`](https://github.com/ConduitIO/conduit-connector-mongo/blob/v0.4.0/docs/releases/v0.4.0.md), "Do not roll
+back".
 
 ### ObjectIDs
 
