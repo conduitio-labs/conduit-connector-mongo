@@ -67,7 +67,7 @@ specification:
     v0.3.1: v0.3.1 drops `replace` events and goes silent after a collection drop on
     a change stream position, and can skip documents on a snapshot position when
     `orderingField` is not unique. If something is wrong, fix forward on v0.4.0 or
-    later. See [`docs/releases/v0.4.0.md`](docs/releases/v0.4.0.md), "Do not roll
+    later. See [`docs/releases/v0.4.0.md`](https://github.com/ConduitIO/conduit-connector-mongo/blob/v0.4.0/docs/releases/v0.4.0.md), "Do not roll
     back".
 
     ### ObjectIDs
