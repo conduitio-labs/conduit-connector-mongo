@@ -31,7 +31,7 @@ jobs:
       resolved-identity: ${{ steps.publish.outputs.resolved-identity }}
       hashes: ${{ steps.hash.outputs.hashes }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The Action uploads signed assets with `gh release upload` (no create),
       # so the release must exist first. release.yml (GoReleaser) also creates
@@ -89,7 +89,7 @@ jobs:
       id-token: write   # this job's own cosign identity must resolve the same as build's
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # dry-run: assemble and check the index entry (identity resolution,
       # routing) without opening a PR on the registry. Community-tier entries
